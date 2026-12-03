@@ -1,0 +1,39 @@
+{{define "content"}}
+<div class="toolbar">
+  <div class="seg" id="rangeSeg">
+    <button data-range="1h">1 小时</button>
+    <button data-range="6h">6 小时</button>
+    <button data-range="24h" class="on">24 小时</button>
+    <button data-range="7d">7 天</button>
+    <button data-range="30d">30 天</button>
+  </div>
+  <div class="grow"></div>
+  <span class="dim" id="updatedAt"></span>
+  <button class="btn sm" id="refreshBtn">刷新</button>
+</div>
+
+<div class="grid cards" id="cards"></div>
+
+<div class="stack" style="margin-top:14px">
+  <div class="card">
+    <h3>调用趋势 <span class="hint" id="chartHint">请求数 · Token</span></h3>
+    <div id="chart"></div>
+  </div>
+
+  <div class="split">
+    <div class="card">
+      <h3>渠道状态 <a href="/channels" class="link" style="margin-left:auto;font-size:12px;font-weight:400">管理渠道 →</a></h3>
+      <div id="channelTable"></div>
+    </div>
+    <div class="card">
+      <h3>失败原因 Top</h3>
+      <div id="errorsBox"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>最近调用 <a href="/logs" class="link" style="margin-left:auto;font-size:12px;font-weight:400">全部日志 →</a></h3>
+    <div id="recentTable"></div>
+  </div>
+</div>
+{{end}}

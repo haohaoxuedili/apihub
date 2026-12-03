@@ -1,0 +1,20 @@
+{{define "content"}}
+<div id="detailHead"></div>
+<div class="grid cards" id="cards" style="margin-top:14px"></div>
+<div class="stack" style="margin-top:14px">
+  <div class="card">
+    <h3>调用趋势 <span class="hint" id="chartHint"></span></h3>
+    <div id="chart"></div>
+  </div>
+  <div class="split">
+    <div class="card">
+      <h3>最近调用</h3>
+      <div id="recentTable"></div>
+    </div>
+    <div class="card">
+      <h3>渠道配置</h3>
+      <div id="configBox"></div>
+    </div>
+  </div>
+</div>
+{{end}}

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录 · API 聚合台</title>
+<link rel="stylesheet" href="/static/app.css">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<div class="auth">
+  <form class="auth-card" id="loginForm" autocomplete="on">
+    <div class="mark">AP</div>
+    <h1>API 聚合台</h1>
+    <p class="sub">输入管理员密码进入控制台</p>
+    <label class="field">密码
+      <input type="password" id="pwd" autocomplete="current-password" autofocus>
+    </label>
+    <div class="err" id="err"></div>
+    <button class="btn primary" type="submit" id="submitBtn">登录</button>
+    <div class="footnote">v{{version}} · 自建 API 网关</div>
+  </form>
+</div>
+<script src="/static/auth.js"></script>
+</body>
+</html>

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>初始化 · API 聚合台</title>
+<link rel="stylesheet" href="/static/app.css">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<div class="auth">
+  <form class="auth-card" id="setupForm" style="max-width:430px">
+    <div class="mark">AP</div>
+    <h1>初始化聚合台</h1>
+    <p class="sub">设置管理员密码，随后会生成一个接入密钥</p>
+    <label class="field">站点名称
+      <input type="text" id="siteName" placeholder="API 聚合台">
+    </label>
+    <label class="field" style="margin-top:12px">管理员密码
+      <input type="password" id="pwd" autocomplete="new-password">
+      <span class="form-help">至少 8 位</span>
+    </label>
+    <label class="field" style="margin-top:12px">确认密码
+      <input type="password" id="pwd2" autocomplete="new-password">
+    </label>
+    <div class="err" id="err"></div>
+    <button class="btn primary" type="submit" id="submitBtn">创建并进入</button>
+    <div id="done" style="display:none">
+      <div class="hr" style="margin:16px 0"></div>
+      <p class="sub" style="margin-bottom:6px">接入密钥（只展示这一次，请立即保存）：</p>
+      <div class="keybox" id="keyOut"></div>
+      <a class="btn primary" href="/" style="width:100%;justify-content:center">进入控制台</a>
+    </div>
+    <div class="footnote">v{{version}} · 自建 API 网关</div>
+  </form>
+</div>
+<script src="/static/auth.js"></script>
+</body>
+</html>

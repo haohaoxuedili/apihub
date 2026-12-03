@@ -1,0 +1,491 @@
+package server
+
+import (
+	"encoding/csv"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"apihub/internal/store"
+)
+
+type rangeSpec struct {
+	Label string `json:"label"`
+	From  int64  `json:"from"`
+	To    int64  `json:"to"`
+	Step  int64  `json:"step"`
+}
+
+func parseRange(v string) rangeSpec {
+	now := time.Now().Unix()
+	to := now + 60
+	spec := rangeSpec{Label: "24h", From: now - 24*3600, To: to, Step: 1800}
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1h":
+		spec = rangeSpec{"1h", now - 3600, to, 60}
+	case "6h":
+		spec = rangeSpec{"6h", now - 6*3600, to, 300}
+	case "7d":
+		spec = rangeSpec{"7d", now - 7*86400, to, 3600}
+	case "30d":
+		spec = rangeSpec{"30d", now - 30*86400, to, 21600}
+	case "24h", "":
+		spec = rangeSpec{"24h", now - 86400, to, 1800}
+	}
+	return spec
+}
+
+func (s *Server) apiOverview(w http.ResponseWriter, r *http.Request) {
+	spec := parseRange(r.URL.Query().Get("range"))
+	totals, err := s.db.TotalsBetween(spec.From, spec.To)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	series, _ := s.db.Series(spec.From, spec.To, spec.Step)
+	channels, _ := s.db.ListChannels()
+	// Channel numbers follow the selected range, not lifetime.
+	if stats, err := s.db.AllChannelStats(spec.From); err == nil {
+		for _, c := range channels {
+			if st, ok := stats[c.ID]; ok {
+				c.Attempts, c.Successes, c.TotalTokens, c.AvgLatency = st.Attempts, st.Successes, st.Tokens, st.AvgLatency
+			} else {
+				c.Attempts, c.Successes, c.TotalTokens, c.AvgLatency = 0, 0, 0, 0
+			}
+		}
+	}
+	errorsTop, _ := s.db.TopErrors(spec.From, 6)
+	logs, _, _ := s.db.QueryLogs(store.LogFilter{From: spec.From, To: spec.To, FinalOnly: true, Page: 1, PageSize: 12})
+	for _, c := range channels {
+		c.APIKey = maskSecret(c.APIKey)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"range":    spec,
+		"totals":   totals,
+		"series":   emptySeries(spec, series),
+		"channels": channels,
+		"errors":   errorsTop,
+		"recent":   logs,
+	})
+}
+
+// emptySeries fills gaps so the chart draws a continuous line.
+func emptySeries(spec rangeSpec, got []*store.Bucket) []*store.Bucket {
+	first := (spec.From / spec.Step) * spec.Step
+	byTS := map[int64]*store.Bucket{}
+	for _, b := range got {
+		byTS[b.TS] = b
+	}
+	out := make([]*store.Bucket, 0, (spec.To-spec.From)/spec.Step+2)
+	for ts := first; ts <= spec.To; ts += spec.Step {
+		if b, ok := byTS[ts]; ok {
+			out = append(out, b)
+		} else {
+			out = append(out, &store.Bucket{TS: ts})
+		}
+	}
+	return out
+}
+
+func (s *Server) apiChannels(w http.ResponseWriter, r *http.Request) {
+	list, err := s.db.ListChannels()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	for _, c := range list {
+		c.APIKey = maskSecret(c.APIKey)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"channels": list})
+}
+
+// maskSecret keeps list responses free of usable upstream keys; the detail
+// endpoint returns the real value for the reveal button.
+func maskSecret(s string) string {
+	if len(s) <= 10 {
+		return "••••••••"
+	}
+	return s[:6] + "…" + s[len(s)-4:]
+}
+
+type channelPayload struct {
+	Name          string `json:"name"`
+	BaseURL       string `json:"base_url"`
+	APIKey        string `json:"api_key"`
+	Model         string `json:"model"`
+	UpstreamModel string `json:"upstream_model"`
+	Priority      int    `json:"priority"`
+	Weight        int    `json:"weight"`
+	Note          string `json:"note"`
+}
+
+func (p *channelPayload) normalize() error {
+	p.Name = strings.TrimSpace(p.Name)
+	p.BaseURL = strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+	p.APIKey = strings.TrimSpace(p.APIKey)
+	p.Model = strings.TrimSpace(p.Model)
+	p.UpstreamModel = strings.TrimSpace(p.UpstreamModel)
+	p.Note = strings.TrimSpace(p.Note)
+	if p.Name == "" {
+		return fmt.Errorf("渠道名称不能为空")
+	}
+	if !strings.HasPrefix(p.BaseURL, "http://") && !strings.HasPrefix(p.BaseURL, "https://") {
+		return fmt.Errorf("Base URL 必须以 http:// 或 https:// 开头")
+	}
+	if p.APIKey == "" {
+		return fmt.Errorf("API Key 不能为空")
+	}
+	if p.Model == "" {
+		return fmt.Errorf("模型名不能为空")
+	}
+	if p.Priority <= 0 {
+		p.Priority = 100
+	}
+	if p.Weight <= 0 {
+		p.Weight = 1
+	}
+	return nil
+}
+
+func (s *Server) apiChannelCreate(w http.ResponseWriter, r *http.Request) {
+	var p channelPayload
+	if err := decodeJSON(w, r, &p); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
+		return
+	}
+	if err := p.normalize(); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	c := &store.Channel{
+		Name: p.Name, BaseURL: p.BaseURL, APIKey: p.APIKey, Model: p.Model,
+		UpstreamModel: p.UpstreamModel, Priority: p.Priority, Weight: p.Weight, Note: p.Note,
+	}
+	if err := s.db.CreateChannel(c); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"channel": c})
+}
+
+func (s *Server) apiChannelUpdate(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	old, err := s.db.GetChannel(id)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "渠道不存在"})
+		return
+	}
+	var p channelPayload
+	if err := decodeJSON(w, r, &p); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
+		return
+	}
+	if p.APIKey == "" {
+		p.APIKey = old.APIKey
+	}
+	if err := p.normalize(); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	old.Name, old.BaseURL, old.APIKey, old.Model = p.Name, p.BaseURL, p.APIKey, p.Model
+	old.UpstreamModel, old.Priority, old.Weight, old.Note = p.UpstreamModel, p.Priority, p.Weight, p.Note
+	if err := s.db.UpdateChannel(old); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) apiChannelDelete(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err := s.db.DeleteChannel(id); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) apiChannelRecover(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if _, err := s.db.GetChannel(id); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "渠道不存在"})
+		return
+	}
+	if err := s.db.SetChannelStatus(id, store.StatusActive); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) apiChannelDisable(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err := s.db.SetChannelStatus(id, store.StatusManualDown); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) apiChannelDetail(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	c, err := s.db.GetChannel(id)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "渠道不存在"})
+		return
+	}
+	spec := parseRange(r.URL.Query().Get("range"))
+	stat, _ := s.db.ChannelStat(id, spec.From)
+	series, _ := s.db.SeriesForChannel(id, spec.From, spec.To, spec.Step)
+	logs, total, _ := s.db.QueryLogs(store.LogFilter{ChannelID: id, Page: 1, PageSize: 20})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"channel": c,
+		"range":   spec,
+		"stat":    stat,
+		"series":  emptySeries(spec, series),
+		"logs":    logs,
+		"total":   total,
+	})
+}
+
+func (s *Server) apiChannelTest(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	c, err := s.db.GetChannel(id)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "渠道不存在"})
+		return
+	}
+	start := time.Now()
+	url := joinURL(c.BaseURL, "/v1/models")
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, url, nil)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	req.Header.Set("User-Agent", "apihub/1.0")
+	client := &http.Client{Timeout: 12 * time.Second, Transport: s.client.Transport}
+	resp, err := client.Do(req)
+	lat := time.Since(start).Milliseconds()
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "latency_ms": lat, "error": trimErr(err)})
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode/100 != 2 {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": false, "status": resp.StatusCode, "latency_ms": lat, "error": extractError(body),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": resp.StatusCode, "latency_ms": lat})
+}
+
+func (s *Server) apiLogs(w http.ResponseWriter, r *http.Request) {
+	f := logFilterFromQuery(r)
+	if f.Page < 1 {
+		f.Page = 1
+	}
+	if f.PageSize <= 0 {
+		f.PageSize = 50
+	}
+	logs, total, err := s.db.QueryLogs(f)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"logs": logs, "total": total, "page": f.Page, "page_size": f.PageSize,
+	})
+}
+
+func logFilterFromQuery(r *http.Request) store.LogFilter {
+	q := r.URL.Query()
+	f := store.LogFilter{
+		ChannelID: atoi64(q.Get("channel_id")),
+		From:      atoi64(q.Get("from")),
+		To:        atoi64(q.Get("to")),
+		Status:    q.Get("status"),
+		Model:     q.Get("model"),
+		KeyName:   q.Get("key"),
+		FinalOnly: q.Get("final") == "1",
+		Page:      int(atoi64(q.Get("page"))),
+		PageSize:  int(atoi64(q.Get("page_size"))),
+		RequestID: q.Get("request_id"),
+	}
+	if rng := q.Get("range"); rng != "" && f.From == 0 {
+		spec := parseRange(rng)
+		f.From, f.To = spec.From, spec.To
+	}
+	return f
+}
+
+func (s *Server) apiLogsCSV(w http.ResponseWriter, r *http.Request) {
+	f := logFilterFromQuery(r)
+	logs, err := s.db.ExportLogs(f)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=logs-%s.csv", time.Now().Format("20060102-150405")))
+	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
+	cw := csv.NewWriter(w)
+	_ = cw.Write([]string{"时间", "请求ID", "渠道", "请求模型", "上游模型", "接口", "流式", "结果", "状态码",
+		"输入Token", "输出Token", "总Token", "耗时ms", "首字ms", "重试中", "密钥", "IP", "错误"})
+	for _, l := range logs {
+		result := "成功"
+		if !l.OK {
+			result = "失败"
+		}
+		_ = cw.Write([]string{
+			time.Unix(l.TS, 0).Format("2006-01-02 15:04:05"), l.RequestID, l.ChannelName, l.ReqModel,
+			l.ChannelModel, l.Path, boolStr(l.Stream), result, strconv.Itoa(l.StatusCode),
+			strconv.FormatInt(l.PromptTokens, 10), strconv.FormatInt(l.CompletionTokens, 10),
+			strconv.FormatInt(l.TotalTokens, 10), strconv.FormatInt(l.LatencyMS, 10),
+			strconv.FormatInt(l.FirstByteMS, 10), boolStr(!l.Final), l.APIKeyName, l.ClientIP, l.Err,
+		})
+	}
+	cw.Flush()
+}
+
+func boolStr(b bool) string {
+	if b {
+		return "是"
+	}
+	return "否"
+}
+
+func (s *Server) apiMeta(w http.ResponseWriter, r *http.Request) {
+	models, _ := s.db.ChannelModels()
+	channels, _ := s.db.ListChannels()
+	keys, _ := s.db.ListAPIKeys()
+	type chRef struct {
+		ID   int64  `json:"id"`
+		Name string `json:"name"`
+	}
+	refs := make([]chRef, 0, len(channels))
+	for _, c := range channels {
+		refs = append(refs, chRef{ID: c.ID, Name: c.Name})
+	}
+	keyNames := make([]string, 0, len(keys))
+	for _, k := range keys {
+		keyNames = append(keyNames, k.Name)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"models":    models,
+		"channels":  refs,
+		"keys":      keyNames,
+		"site_name": s.db.GetSetting("site_name", "API 聚合台"),
+	})
+}
+
+func (s *Server) apiGetSettings(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"site_name":               s.db.GetSetting("site_name", "API 聚合台"),
+		"fail_threshold":          s.db.GetSettingInt("fail_threshold", 2),
+		"cooldown_seconds":        s.db.GetSettingInt("cooldown_seconds", 60),
+		"max_attempts":            s.db.GetSettingInt("max_attempts", 5),
+		"request_timeout_seconds": s.db.GetSettingInt("request_timeout_seconds", 300),
+		"stream_timeout_seconds":  s.db.GetSettingInt("stream_timeout_seconds", 600),
+		"log_retention_days":      s.db.GetSettingInt("log_retention_days", 30),
+		"version":                 Version,
+	})
+}
+
+func (s *Server) apiPutSettings(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SiteName         string `json:"site_name"`
+		FailThreshold    int    `json:"fail_threshold"`
+		CooldownSeconds  int    `json:"cooldown_seconds"`
+		MaxAttempts      int    `json:"max_attempts"`
+		RequestTimeout   int    `json:"request_timeout_seconds"`
+		StreamTimeout    int    `json:"stream_timeout_seconds"`
+		LogRetentionDays int    `json:"log_retention_days"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
+		return
+	}
+	clamp := func(v, lo, hi, def int) int {
+		if v <= 0 {
+			return def
+		}
+		if v < lo {
+			return lo
+		}
+		if v > hi {
+			return hi
+		}
+		return v
+	}
+	_ = s.db.SetSetting("site_name", strings.TrimSpace(req.SiteName))
+	if strings.TrimSpace(req.SiteName) == "" {
+		_ = s.db.SetSetting("site_name", "API 聚合台")
+	}
+	_ = s.db.SetSetting("fail_threshold", strconv.Itoa(clamp(req.FailThreshold, 1, 10, 2)))
+	_ = s.db.SetSetting("cooldown_seconds", strconv.Itoa(clamp(req.CooldownSeconds, 5, 3600, 60)))
+	_ = s.db.SetSetting("max_attempts", strconv.Itoa(clamp(req.MaxAttempts, 1, 20, 5)))
+	_ = s.db.SetSetting("request_timeout_seconds", strconv.Itoa(clamp(req.RequestTimeout, 10, 3600, 300)))
+	_ = s.db.SetSetting("stream_timeout_seconds", strconv.Itoa(clamp(req.StreamTimeout, 10, 7200, 600)))
+	_ = s.db.SetSetting("log_retention_days", strconv.Itoa(clamp(req.LogRetentionDays, 1, 3650, 30)))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) apiKeys(w http.ResponseWriter, r *http.Request) {
+	keys, _ := s.db.ListAPIKeys()
+	writeJSON(w, http.StatusOK, map[string]any{"keys": keys})
+}
+
+func (s *Server) apiKeyCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	_ = decodeJSON(w, r, &req)
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = "密钥 " + time.Now().Format("01-02 15:04")
+	}
+	key := "sk-apihub-" + randomHex(24)
+	k, err := s.db.CreateAPIKey(name, key)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"key": k})
+}
+
+func (s *Server) apiKeyDelete(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err := s.db.DeleteAPIKey(id); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) apiKeyToggle(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad request"})
+		return
+	}
+	if err := s.db.SetAPIKeyEnabled(id, req.Enabled); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func atoi64(s string) int64 {
+	n, _ := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	return n
+}

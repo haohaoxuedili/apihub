@@ -1,0 +1,13 @@
+{{define "content"}}
+<div class="toolbar">
+  <input id="q" type="search" placeholder="搜索渠道名 / 模型" style="max-width:260px" autocomplete="off">
+  <div class="grow"></div>
+  <button class="btn primary" id="addBtn">＋ 添加渠道</button>
+</div>
+<div id="channelTable"></div>
+<p class="dim" style="margin-top:12px;font-size:12px;line-height:1.7">
+  优先级数字越小越先调用，同优先级按权重从高到低。<br>
+  可自愈的错误（429、5xx、连不上、超时）连续 2 次即自动切到下一优先级渠道；冷却结束后自动回到可用状态。<br>
+  无余额、Key 失效、模型不存在等错误会立刻停用该渠道，需要到此处点「恢复」才重新参与调用。
+</p>
+{{end}}

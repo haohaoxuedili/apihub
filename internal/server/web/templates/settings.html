@@ -1,0 +1,78 @@
+{{define "content"}}
+<div class="stack">
+  <div class="card">
+    <h3>站点</h3>
+    <div class="form-grid">
+      <label class="field">站点名称
+        <input type="text" id="siteName" placeholder="API 聚合台">
+      </label>
+      <div></div>
+    </div>
+    <div class="row" style="margin-top:14px"><div class="grow"></div><button class="btn primary" id="saveSite">保存</button></div>
+  </div>
+
+  <div class="card">
+    <h3>故障转移 <span class="hint">决定何时自动切换到下一优先级渠道</span></h3>
+    <div class="form-grid">
+      <label class="field">连续失败次数阈值
+        <input type="number" id="failThreshold" min="1" max="10">
+        <span class="form-help">同一渠道连续出现可自愈错误达到该次数后自动降级。默认 2。</span>
+      </label>
+      <label class="field">自动降级冷却（秒）
+        <input type="number" id="cooldown" min="5" max="3600">
+        <span class="form-help">冷却结束后渠道自动回到可用状态并重新参与调用。</span>
+      </label>
+      <label class="field">单次请求最多尝试渠道数
+        <input type="number" id="maxAttempts" min="1" max="20">
+      </label>
+      <label class="field">日志保留天数
+        <input type="number" id="retention" min="1" max="3650">
+      </label>
+      <label class="field">普通请求超时（秒）
+        <input type="number" id="reqTimeout" min="10" max="3600">
+      </label>
+      <label class="field">流式请求超时（秒）
+        <input type="number" id="streamTimeout" min="10" max="7200">
+      </label>
+    </div>
+    <div class="row" style="margin-top:14px"><div class="grow"></div><button class="btn primary" id="saveFailover">保存</button></div>
+  </div>
+
+  <div class="card">
+    <h3>接入密钥 <span class="hint">调用 /v1 接口时使用</span></h3>
+    <div id="keysBox"></div>
+    <div class="row" style="margin-top:12px">
+      <input type="text" id="newKeyName" placeholder="密钥备注，例如 客户端 A" style="max-width:260px">
+      <button class="btn" id="createKey">生成新密钥</button>
+    </div>
+    <div class="hr" style="margin:16px 0"></div>
+    <div class="kv">
+      <div class="k">Base URL</div><div class="v" id="baseUrl">—</div>
+      <div class="k">调用示例</div><div class="v" id="example">—</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>管理员密码</h3>
+    <div class="form-grid">
+      <label class="field">当前密码
+        <input type="password" id="oldPwd" autocomplete="current-password">
+      </label>
+      <label class="field">新密码
+        <input type="password" id="newPwd" autocomplete="new-password">
+        <span class="form-help">至少 8 位。修改后所有会话将失效。</span>
+      </label>
+    </div>
+    <div class="row" style="margin-top:14px"><div class="grow"></div><button class="btn primary" id="savePwd">修改密码</button></div>
+  </div>
+
+  <div class="card">
+    <h3>关于</h3>
+    <div class="kv">
+      <div class="k">版本</div><div class="v">{{version}}</div>
+      <div class="k">接口</div><div class="v">OpenAI 兼容（/v1/chat/completions、/v1/embeddings、/v1/responses 等 JSON 接口）</div>
+      <div class="k">存储</div><div class="v">SQLite（data/apihub.db）</div>
+    </div>
+  </div>
+</div>
+{{end}}

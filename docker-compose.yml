@@ -1,0 +1,12 @@
+services:
+  apihub:
+    build: .
+    image: apihub:latest
+    container_name: apihub
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data
+    environment:
+      TZ: Asia/Shanghai
