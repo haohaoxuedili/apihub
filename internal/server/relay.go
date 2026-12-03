@@ -39,7 +39,7 @@ func (s *Server) relayHandler(w http.ResponseWriter, r *http.Request) {
 	clientIP := clientIPOf(r)
 
 	if r.Method == http.MethodGet && strings.TrimSuffix(r.URL.Path, "/") == "/v1/models" {
-		s.serveModels(w, key)
+		s.serveModels(w)
 		return
 	}
 
@@ -92,7 +92,7 @@ func (s *Server) relayHandler(w http.ResponseWriter, r *http.Request) {
 		ch := candidates[i]
 		attemptStart := time.Now()
 		meta := &relayMeta{}
-		res, upstreamBody, errText := s.callChannel(r, ch, body, peek.Model, meta)
+		res, upstreamBody, errText := s.callChannel(r, ch, body, peek.Model, meta, reqID)
 		latency := time.Since(attemptStart).Milliseconds()
 
 		entry := &store.LogEntry{
@@ -119,13 +119,23 @@ func (s *Server) relayHandler(w http.ResponseWriter, r *http.Request) {
 			entry.OK = true
 			_ = s.db.InsertLog(entry)
 			lastLogID = entry.ID
-			_ = s.db.RecordSuccess(ch.ID)
-			s.writeSuccess(w, res, upstreamBody, meta, peek.Stream, ch)
 			committed = true
+			serr := s.writeSuccess(w, res, upstreamBody, meta, peek.Stream, ch)
+			if serr != nil {
+				// The response already started; record what really happened.
+				entry.OK = false
+				entry.Err = "stream interrupted: " + trimErr(serr)
+				_ = s.db.UpdateLogFailure(entry.ID, http.StatusBadGateway, entry.Err)
+				if r.Context().Err() == nil {
+					_, _ = s.db.RecordFailure(ch.ID, entry.Err, threshold, cooldown, false)
+				}
+			} else {
+				_ = s.db.RecordSuccess(ch.ID)
+			}
 			break
 		}
 
-		entry.Err = errText
+		entry.Err = capText(errText, 1000)
 		if entry.StatusCode == 0 {
 			entry.StatusCode = 502
 		}
@@ -188,8 +198,8 @@ func (s *Server) relayHandler(w http.ResponseWriter, r *http.Request) {
 	s.logf("relay %s model=%s stream=%v attempts<=%d ok=%v took=%dms", r.URL.Path, peek.Model, peek.Stream, maxAttempts, committed, time.Since(start).Milliseconds())
 }
 
-func (s *Server) serveModels(w http.ResponseWriter, key *store.APIKey) {
-	models, _ := s.db.ChannelModels()
+func (s *Server) serveModels(w http.ResponseWriter) {
+	models, _ := s.db.AvailableModels()
 	type m struct {
 		ID      string `json:"id"`
 		Object  string `json:"object"`
@@ -228,8 +238,8 @@ var manualMarkers = []string{
 	"insufficient_user_quota", "余额不足", "余额已用尽", "额度不足", "quota_exceeded",
 	"exceeded your current quota", "billing_hard_limit_reached", "billing_not_active",
 	"account_deactivated", "account has been deactivated", "invalid_api_key", "invalid api key",
-	"incorrect api key", "api key not valid", "no available account", "channel not found",
-	"model_not_found", "does not exist", "无权访问", "已被封禁",
+	"incorrect api key", "api key not valid", "no available account", "model_not_found",
+	"model not found", "the model does not exist", "无效的令牌", "令牌已过期", "无权访问", "已被封禁",
 }
 
 var recoverableMarkers = []string{
@@ -271,7 +281,7 @@ func classify(status int, body []byte) string {
 // callChannel performs one upstream call. For streaming requests it returns
 // without consuming the body; the caller streams it. For non-streaming it
 // returns the whole body.
-func (s *Server) callChannel(r *http.Request, ch *store.Channel, body []byte, reqModel string, meta *relayMeta) (*callResult, []byte, string) {
+func (s *Server) callChannel(r *http.Request, ch *store.Channel, body []byte, reqModel string, meta *relayMeta, reqID string) (*callResult, []byte, string) {
 	upBody := body
 	var peek struct {
 		Model         string          `json:"model"`
@@ -312,6 +322,7 @@ func (s *Server) callChannel(r *http.Request, ch *store.Channel, body []byte, re
 	upReq.Header.Set("Accept", "application/json, text/event-stream")
 	upReq.Header.Set("Authorization", "Bearer "+ch.APIKey)
 	upReq.Header.Set("User-Agent", "apihub/1.0")
+	upReq.Header.Set("X-Request-Id", reqID)
 	if beta := r.Header.Get("OpenAI-Beta"); beta != "" {
 		upReq.Header.Set("OpenAI-Beta", beta)
 	}
@@ -465,18 +476,18 @@ func peekSSE(br *bufio.Reader) ([]byte, bool, string) {
 	return buf.Bytes(), false, ""
 }
 
-func (s *Server) writeSuccess(w http.ResponseWriter, res *callResult, body []byte, meta *relayMeta, streamReq bool, ch *store.Channel) {
+func (s *Server) writeSuccess(w http.ResponseWriter, res *callResult, body []byte, meta *relayMeta, streamReq bool, ch *store.Channel) error {
 	w.Header().Set("X-Apihub-Channel", strconv.FormatInt(ch.ID, 10))
 	if res.ctype != "" {
 		w.Header().Set("Content-Type", res.ctype)
 	}
 	if res.body != nil {
 		defer res.body.Close()
-		s.streamThrough(w, res.body, meta)
-		return
+		return s.streamThrough(w, res.body, meta)
 	}
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(body)
+	_, err := w.Write(body)
+	return err
 }
 
 func writeRaw(w http.ResponseWriter, res *callResult, body []byte) {
@@ -488,7 +499,7 @@ func writeRaw(w http.ResponseWriter, res *callResult, body []byte) {
 }
 
 // streamThrough copies SSE bytes to the client while collecting usage.
-func (s *Server) streamThrough(w http.ResponseWriter, r io.Reader, meta *relayMeta) {
+func (s *Server) streamThrough(w http.ResponseWriter, r io.Reader, meta *relayMeta) error {
 	start := time.Now()
 	flusher, _ := w.(http.Flusher)
 	w.WriteHeader(http.StatusOK)
@@ -499,7 +510,9 @@ func (s *Server) streamThrough(w http.ResponseWriter, r io.Reader, meta *relayMe
 			if meta.firstByte == 0 {
 				meta.firstByte = time.Since(start).Milliseconds()
 			}
-			_, _ = w.Write(line)
+			if _, werr := w.Write(line); werr != nil {
+				return werr
+			}
 			if flusher != nil {
 				flusher.Flush()
 			}
@@ -512,7 +525,10 @@ func (s *Server) streamThrough(w http.ResponseWriter, r io.Reader, meta *relayMe
 			}
 		}
 		if err != nil {
-			return
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
 		}
 	}
 }
@@ -630,7 +646,10 @@ func (s *Server) apiKeyFromRequest(r *http.Request) (*store.APIKey, error) {
 
 func joinURL(base, path string) string {
 	base = strings.TrimRight(strings.TrimSpace(base), "/")
-	if strings.HasSuffix(base, "/v1") && strings.HasPrefix(path, "/v1/") {
+	if strings.HasSuffix(base, "/v1") && (path == "/v1" || strings.HasPrefix(path, "/v1/")) {
+		if path == "/v1" {
+			return base
+		}
 		base = strings.TrimSuffix(base, "/v1")
 	}
 	if !strings.HasPrefix(path, "/") {
@@ -668,6 +687,13 @@ func trimErr(err error) string {
 	s := err.Error()
 	if len(s) > 300 {
 		s = s[:300]
+	}
+	return s
+}
+
+func capText(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
 	}
 	return s
 }

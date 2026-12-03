@@ -61,7 +61,8 @@ func New(db *store.DB, logger *log.Logger) (*Server, error) {
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
-		ResponseHeaderTimeout: 180 * time.Second,
+		// No ResponseHeaderTimeout: each request carries its own deadline from
+		// the request/stream timeout settings, so long first tokens are allowed.
 	}
 	s.client = &http.Client{
 		Transport: tr,
@@ -116,6 +117,10 @@ func (s *Server) Handler() http.Handler {
 
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(s.static))))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.db.Ping(); err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})

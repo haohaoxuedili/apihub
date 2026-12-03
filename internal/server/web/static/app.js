@@ -56,6 +56,24 @@
     setTimeout(() => el.remove(), 3000);
   }
 
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (e) { /* clipboard API needs https; fall through */ }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-1000px';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { /* ignore */ }
+    ta.remove();
+    return ok;
+  }
+
   async function api(path, opts) {
     opts = opts || {};
     const headers = {};
@@ -303,7 +321,9 @@
     });
     $('#refreshBtn').onclick = load;
     load();
-    setInterval(load, 30000);
+    setInterval(() => {
+      if (!document.hidden) load();
+    }, 30000);
   }
   function card(label, value, dot, meta) {
     return `<div class="card stat"><div class="label">${dot}${label}</div><div class="value">${value}</div><div class="meta">${meta}</div></div>`;
@@ -321,7 +341,7 @@
         <span class="form-help">不带 /chat/completions。以 /v1 结尾或直接域名均可。</span>
       </label>
       <label class="field full">API Key <span class="req">*</span>
-        <input type="password" id="f_key" value="" placeholder="${ch.id ? '留空表示不修改' : 'sk-...'}">
+        <input type="password" id="f_key" value="" autocomplete="new-password" placeholder="${ch.id ? '留空表示不修改' : 'sk-...'}">
       </label>
       <label class="field">模型名（客户端调用） <span class="req">*</span>
         <input type="text" id="f_model" value="${esc(ch.model || '')}" placeholder="gpt-4o-mini">
@@ -701,8 +721,8 @@
       const act = b.dataset.kact;
       try {
         if (act === 'copy') {
-          await navigator.clipboard.writeText(b.dataset.key);
-          toast('已复制', 'ok');
+          const ok = await copyText(b.dataset.key);
+          toast(ok ? '已复制' : '复制失败，请手动选择', ok ? 'ok' : 'bad');
         } else if (act === 'toggle') {
           await api('/api/keys/' + b.dataset.id + '/toggle', { method: 'POST', body: { enabled: b.dataset.enabled !== '1' } });
           loadKeys();

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -16,7 +17,15 @@ import (
 var ErrNotFound = errors.New("not found")
 
 type DB struct {
-	sql *sql.DB
+	sql  *sql.DB
+	path string
+
+	settingsOnce sync.Once
+	setMu        sync.RWMutex
+	settings     map[string]string
+
+	touchMu   sync.Mutex
+	touchSeen map[int64]int64
 }
 
 func Open(path string) (*DB, error) {
@@ -33,10 +42,12 @@ func Open(path string) (*DB, error) {
 	if err := db.Ping(); err != nil {
 		return nil, err
 	}
-	return &DB{sql: db}, nil
+	return &DB{sql: db, path: path}, nil
 }
 
 func (d *DB) Close() error { return d.sql.Close() }
+
+func (d *DB) Ping() error { return d.sql.Ping() }
 
 const schema = `
 CREATE TABLE IF NOT EXISTS settings (
@@ -102,6 +113,8 @@ CREATE INDEX IF NOT EXISTS idx_logs_ts ON logs(ts DESC);
 CREATE INDEX IF NOT EXISTS idx_logs_channel_ts ON logs(channel_id, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_logs_request ON logs(request_id);
 CREATE INDEX IF NOT EXISTS idx_logs_final_ts ON logs(final, ts DESC);
+CREATE INDEX IF NOT EXISTS idx_logs_model_ts ON logs(req_model, ts DESC);
+CREATE INDEX IF NOT EXISTS idx_logs_key_ts ON logs(api_key_name, ts DESC);
 `
 
 func (d *DB) Migrate() error {
@@ -114,12 +127,33 @@ func (d *DB) Migrate() error {
 // ---------- settings ----------
 
 func (d *DB) GetSetting(key, def string) string {
-	var v string
-	err := d.sql.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&v)
-	if err != nil {
+	d.settingsOnce.Do(d.loadSettings)
+	d.setMu.RLock()
+	v, ok := d.settings[key]
+	d.setMu.RUnlock()
+	if !ok {
 		return def
 	}
 	return v
+}
+
+// loadSettings caches the settings table; the process is the only writer, so
+// SetSetting keeps the cache in sync and every request avoids extra queries.
+func (d *DB) loadSettings() {
+	m := map[string]string{}
+	rows, err := d.sql.Query(`SELECT key, value FROM settings`)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var k, v string
+			if rows.Scan(&k, &v) == nil {
+				m[k] = v
+			}
+		}
+	}
+	d.setMu.Lock()
+	d.settings = m
+	d.setMu.Unlock()
 }
 
 func (d *DB) GetSettingInt(key string, def int) int {
@@ -135,9 +169,18 @@ func (d *DB) GetSettingInt(key string, def int) int {
 }
 
 func (d *DB) SetSetting(key, value string) error {
-	_, err := d.sql.Exec(`INSERT INTO settings(key, value) VALUES(?, ?)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
-	return err
+	if _, err := d.sql.Exec(`INSERT INTO settings(key, value) VALUES(?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value); err != nil {
+		return err
+	}
+	d.settingsOnce.Do(d.loadSettings)
+	d.setMu.Lock()
+	if d.settings == nil {
+		d.settings = map[string]string{}
+	}
+	d.settings[key] = value
+	d.setMu.Unlock()
+	return nil
 }
 
 // ---------- channels ----------
@@ -306,6 +349,27 @@ func (d *DB) ChannelModels() ([]string, error) {
 	return out, rows.Err()
 }
 
+// AvailableModels lists models that at least one usable channel can serve.
+func (d *DB) AvailableModels() ([]string, error) {
+	now := time.Now().Unix()
+	rows, err := d.sql.Query(`SELECT DISTINCT model FROM channels
+		WHERE status = ? OR (status = ? AND down_until <= ?) ORDER BY model`,
+		StatusActive, StatusAutoDown, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var m string
+		if err := rows.Scan(&m); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 // RecordSuccess resets the failure streak of a channel.
 func (d *DB) RecordSuccess(id int64) error {
 	_, err := d.sql.Exec(`UPDATE channels SET consecutive_fails = 0,
@@ -440,7 +504,18 @@ func (d *DB) FindAPIKey(key string) (*APIKey, error) {
 }
 
 func (d *DB) TouchAPIKey(id int64) {
-	_, _ = d.sql.Exec(`UPDATE api_keys SET last_used_at=? WHERE id=?`, time.Now().Unix(), id)
+	now := time.Now().Unix()
+	d.touchMu.Lock()
+	if d.touchSeen == nil {
+		d.touchSeen = map[int64]int64{}
+	}
+	if last, ok := d.touchSeen[id]; ok && now-last < 60 {
+		d.touchMu.Unlock()
+		return
+	}
+	d.touchSeen[id] = now
+	d.touchMu.Unlock()
+	_, _ = d.sql.Exec(`UPDATE api_keys SET last_used_at=? WHERE id=?`, now, id)
 }
 
 // ---------- logs ----------
@@ -501,6 +576,16 @@ func (d *DB) MarkNotFinal(ids []int64) error {
 
 func (d *DB) SetLogFinal(id int64, final bool) error {
 	_, err := d.sql.Exec(`UPDATE logs SET final=? WHERE id=?`, b2i(final), id)
+	return err
+}
+
+// UpdateLogFailure rewrites a log row that was already inserted as a success,
+// used when a stream dies after the response was committed.
+func (d *DB) UpdateLogFailure(id int64, status int, errMsg string) error {
+	if len(errMsg) > 1000 {
+		errMsg = errMsg[:1000]
+	}
+	_, err := d.sql.Exec(`UPDATE logs SET ok=0, status_code=?, err=? WHERE id=?`, status, errMsg, id)
 	return err
 }
 

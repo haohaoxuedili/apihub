@@ -224,6 +224,10 @@ func (s *Server) apiChannelRecover(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) apiChannelDisable(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if _, err := s.db.GetChannel(id); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "渠道不存在"})
+		return
+	}
 	if err := s.db.SetChannelStatus(id, store.StatusManualDown); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -344,11 +348,12 @@ func (s *Server) apiLogsCSV(w http.ResponseWriter, r *http.Request) {
 			result = "失败"
 		}
 		_ = cw.Write([]string{
-			time.Unix(l.TS, 0).Format("2006-01-02 15:04:05"), l.RequestID, l.ChannelName, l.ReqModel,
-			l.ChannelModel, l.Path, boolStr(l.Stream), result, strconv.Itoa(l.StatusCode),
-			strconv.FormatInt(l.PromptTokens, 10), strconv.FormatInt(l.CompletionTokens, 10),
-			strconv.FormatInt(l.TotalTokens, 10), strconv.FormatInt(l.LatencyMS, 10),
-			strconv.FormatInt(l.FirstByteMS, 10), boolStr(!l.Final), l.APIKeyName, l.ClientIP, l.Err,
+			time.Unix(l.TS, 0).Format("2006-01-02 15:04:05"), csvCell(l.RequestID), csvCell(l.ChannelName),
+			csvCell(l.ReqModel), csvCell(l.ChannelModel), csvCell(l.Path), boolStr(l.Stream), result,
+			strconv.Itoa(l.StatusCode), strconv.FormatInt(l.PromptTokens, 10),
+			strconv.FormatInt(l.CompletionTokens, 10), strconv.FormatInt(l.TotalTokens, 10),
+			strconv.FormatInt(l.LatencyMS, 10), strconv.FormatInt(l.FirstByteMS, 10), boolStr(!l.Final),
+			csvCell(l.APIKeyName), csvCell(l.ClientIP), csvCell(l.Err),
 		})
 	}
 	cw.Flush()
@@ -359,6 +364,18 @@ func boolStr(b bool) string {
 		return "是"
 	}
 	return "否"
+}
+
+// csvCell neutralises spreadsheet formula injection in exported values.
+func csvCell(s string) string {
+	if s == "" {
+		return s
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '	', '\r':
+		return "'" + s
+	}
+	return s
 }
 
 func (s *Server) apiMeta(w http.ResponseWriter, r *http.Request) {
