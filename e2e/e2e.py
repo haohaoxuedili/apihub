@@ -267,6 +267,21 @@ def main():
         check("优先级连续重排", [c["priority"] for c in channels()] == list(range(1, len(order) + 1)),
               [c["priority"] for c in channels()])
 
+        fresh = channel({"base_url": "http://127.0.0.1:9102", "api_key": "k9", "model": "model-n"})
+        chs = channels()
+        check("新增渠道默认排在最后", chs[-1]["id"] == fresh["id"], [c["name"] for c in chs])
+        check("不填名称时按域名命名", fresh["name"] == "127.0.0.1:9102", fresh["name"])
+
+        ids = [c["id"] for c in chs if c["id"] != m1["id"]]
+        ids.remove(fresh["id"])
+        ids.insert(0, fresh["id"])
+        st, _ = api("POST", "/api/channels/apply", {"order": ids, "deleted": [m1["id"]]})
+        after = channels()
+        check("一次保存完成排序与删除", st == 200 and after[0]["id"] == fresh["id"]
+              and all(c["id"] != m1["id"] for c in after), [c["name"] for c in after])
+        check("保存后优先级连续", [c["priority"] for c in after] == list(range(1, len(after) + 1)),
+              [c["priority"] for c in after])
+
         st, body, _ = relay({"model": MODEL, "messages": []}, "sk-wrong-key")
         check("错误密钥被拒绝", st == 401, st)
 
@@ -292,6 +307,12 @@ def main():
         st, d = api("GET", "/api/overview?range=24h")
         check("概览统计有请求", d.get("totals", {}).get("requests", 0) >= 8, d.get("totals"))
         check("概览返回运行模式", d.get("mode") == "auto", d.get("mode"))
+        check("概览返回当前并发", isinstance(d.get("concurrency"), int), d.get("concurrency"))
+        check("概览返回实时 RPM/TPM", "rpm" in d.get("live", {}) and "tpm" in d.get("live", {}), d.get("live"))
+        now2 = int(time.time())
+        st, d = api("GET", f"/api/overview?from={now2 - 3600}&to={now2 + 60}")
+        check("概览支持日期区间", d.get("range", {}).get("label") == "custom"
+              and d.get("totals", {}).get("requests", 0) >= 8, d.get("range"))
 
         st, body = raw("GET", "/api/logs.csv?range=24h")
         check("日志可导出 CSV", st == 200 and "请求ID".encode() in body, st)

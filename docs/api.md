@@ -92,7 +92,8 @@ Content-Type: application/json
 GET /api/overview?range=24h
 ```
 
-`range`：`1h` `6h` `24h`（默认）`7d` `30d`。
+`range`：`1h` `6h` `24h`（默认）`7d` `30d`；也可以直接传 `from`/`to`（Unix 秒）按日期区间查询，
+此时 `range.label` 返回 `custom`。
 
 ```json
 {
@@ -110,9 +111,13 @@ GET /api/overview?range=24h
   "recent": [],
   "mode": "auto",
   "public_model": "gpt-4o-mini",
-  "manual_channel_id": 0
+  "manual_channel_id": 0,
+  "concurrency": 3,
+  "live": {"rpm": 12, "tpm": 4300}
 }
 ```
+
+`concurrency` 是正在处理、尚未返回的调用数；`live` 是最近 60 秒的请求数与 Token 数。
 
 ### 渠道
 
@@ -123,22 +128,19 @@ GET /api/overview?range=24h
 | GET | `/api/channels/{id}?range=24h` | 详情：配置（含明文 Key）、区间统计、趋势、最近 20 条日志 |
 | PUT | `/api/channels/{id}` | 更新；`api_key` 传空字符串表示不修改 |
 | DELETE | `/api/channels/{id}` | 删除（历史日志保留） |
+| POST | `/api/channels/apply` | 一次性保存排序与删除：`{"order":[3,1,2],"deleted":[4]}` |
 | POST | `/api/channels/{id}/test` | 连通性测试（GET 上游 `/v1/models`，12s 超时） |
 | POST | `/api/channels/{id}/move` | 上移/下移渠道：`{"direction":"up"｜"down"}` |
 | POST | `/api/channels/{id}/recover` | 恢复为 `active`，连续失败清零 |
 | POST | `/api/channels/{id}/disable` | 手动停用为 `manual_down` |
 
-新建 / 更新请求体：
+新建只填三个字段（名称可选，留空时用 URL 域名）：
 
 ```json
 {
-  "name": "主渠道",
   "base_url": "https://api.example.com/v1",
   "api_key": "sk-upstream",
-  "model": "deepseek-chat",
-  "priority": 10,
-  "weight": 1,
-  "note": "备用：xx 中转"
+  "model": "deepseek-chat"
 }
 ```
 
@@ -147,8 +149,9 @@ GET /api/overview?range=24h
 - `base_url` 必须以 `http://` 或 `https://` 开头，结尾 `/` 会被去掉；
 - `model` 是**供应商的上游模型 ID**，网关转发时用它替换客户端请求里的模型名；
 - 仍然接受旧字段 `upstream_model`，与 `model` 同时存在时以 `upstream_model` 为准；
-- `priority` ≥ 1，越小越先调用；`weight` ≥ 1，仅在同优先级内排序；
-- 移动接口会把整张表的优先级重排为 1..N，保证顺序连续。
+- `priority` 省略或为 0 时自动排到**最后**（`MAX(priority)+1`）；
+- 更新时 `priority`/`weight` 传 0 表示保持原值；`api_key` 传空表示不修改；
+- `POST /api/channels/apply` 在一个事务里删除渠道并把剩余渠道重排为 1..N，用于 WebUI 的「保存更改」。
 
 渠道状态：`active`（正常）、`auto_down`（连续失败自动降级，静默期后重试）、
 `manual_down`（需人工恢复）。

@@ -1,11 +1,18 @@
 {{define "content"}}
-<div class="toolbar">
+<div class="toolbar" style="flex-wrap:wrap;gap:10px">
   <div class="seg" id="rangeSeg">
     <button data-range="1h">1 小时</button>
     <button data-range="6h">6 小时</button>
     <button data-range="24h" class="on">24 小时</button>
     <button data-range="7d">7 天</button>
     <button data-range="30d">30 天</button>
+  </div>
+  <div class="row" style="gap:6px">
+    <input type="date" id="dateFrom" style="max-width:150px">
+    <span class="dim">—</span>
+    <input type="date" id="dateTo" style="max-width:150px">
+    <button class="btn sm" id="applyDate">按日期</button>
+    <button class="btn sm ghost" id="clearDate">清除</button>
   </div>
   <div class="grow"></div>
   <span class="dim" id="updatedAt"></span>
@@ -14,14 +21,9 @@
 
 <div class="card" id="modeCard" style="margin-bottom:14px"></div>
 
-<div class="grid cards" id="cards"></div>
+<div class="grid cards six" id="cards"></div>
 
 <div class="stack" style="margin-top:14px">
-  <div class="card">
-    <h3>调用趋势 <span class="hint" id="chartHint">请求数 · Token</span></h3>
-    <div id="chart"></div>
-  </div>
-
   <div class="split">
     <div class="card">
       <h3>渠道状态 <a href="/channels" class="link" style="margin-left:auto;font-size:12px;font-weight:400">管理渠道 →</a></h3>

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,21 @@ type rangeSpec struct {
 	From  int64  `json:"from"`
 	To    int64  `json:"to"`
 	Step  int64  `json:"step"`
+}
+
+func stepFor(seconds int64) int64 {
+	switch {
+	case seconds <= 3600:
+		return 60
+	case seconds <= 6*3600:
+		return 300
+	case seconds <= 24*3600:
+		return 1800
+	case seconds <= 7*86400:
+		return 3600
+	default:
+		return 86400
+	}
 }
 
 func parseRange(v string) rangeSpec {
@@ -41,7 +57,17 @@ func parseRange(v string) rangeSpec {
 }
 
 func (s *Server) apiOverview(w http.ResponseWriter, r *http.Request) {
-	spec := parseRange(r.URL.Query().Get("range"))
+	q := r.URL.Query()
+	spec := parseRange(q.Get("range"))
+	if from := atoi64(q.Get("from")); from > 0 {
+		to := atoi64(q.Get("to"))
+		if to <= 0 {
+			to = time.Now().Unix() + 60
+		}
+		if to > from {
+			spec = rangeSpec{Label: "custom", From: from, To: to, Step: stepFor(to - from)}
+		}
+	}
 	totals, err := s.db.TotalsBetween(spec.From, spec.To)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -65,6 +91,7 @@ func (s *Server) apiOverview(w http.ResponseWriter, r *http.Request) {
 		c.APIKey = maskSecret(c.APIKey)
 	}
 
+	liveReqs, liveTokens, _ := s.db.LiveMetrics(60)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"range":             spec,
 		"totals":            totals,
@@ -75,6 +102,8 @@ func (s *Server) apiOverview(w http.ResponseWriter, r *http.Request) {
 		"mode":              s.db.GetSetting("mode", "auto"),
 		"public_model":      s.db.GetSetting("public_model", ""),
 		"manual_channel_id": s.db.GetSettingInt("manual_channel_id", 0),
+		"concurrency":       s.inflight.Load(),
+		"live":              map[string]int64{"rpm": liveReqs, "tpm": liveTokens},
 	})
 }
 
@@ -136,7 +165,7 @@ func (p *channelPayload) normalize() error {
 	p.UpstreamModel = strings.TrimSpace(p.UpstreamModel)
 	p.Note = strings.TrimSpace(p.Note)
 	if p.Name == "" {
-		return fmt.Errorf("渠道名称不能为空")
+		p.Name = defaultChannelName(p.BaseURL, p.Model)
 	}
 	if !strings.HasPrefix(p.BaseURL, "http://") && !strings.HasPrefix(p.BaseURL, "https://") {
 		return fmt.Errorf("Base URL 必须以 http:// 或 https:// 开头")
@@ -154,13 +183,25 @@ func (p *channelPayload) normalize() error {
 		return fmt.Errorf("上游模型 ID 不能为空")
 	}
 	p.Model, p.UpstreamModel = effective, effective
-	if p.Priority <= 0 {
-		p.Priority = 100
+	if p.Priority < 0 {
+		p.Priority = 0
 	}
-	if p.Weight <= 0 {
-		p.Weight = 1
+	if p.Weight < 0 {
+		p.Weight = 0
 	}
 	return nil
+}
+
+// defaultChannelName keeps the add form to three fields: the name comes from
+// the provider host (or the model id when the URL is unusual).
+func defaultChannelName(baseURL, model string) string {
+	if u, err := url.Parse(strings.TrimSpace(baseURL)); err == nil && u.Host != "" {
+		return strings.TrimPrefix(u.Host, "www.")
+	}
+	if model != "" {
+		return model
+	}
+	return "provider"
 }
 
 func (s *Server) apiChannelCreate(w http.ResponseWriter, r *http.Request) {
@@ -198,6 +239,15 @@ func (s *Server) apiChannelUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.APIKey == "" {
 		p.APIKey = old.APIKey
+	}
+	if p.Name == "" {
+		p.Name = old.Name
+	}
+	if p.Priority <= 0 {
+		p.Priority = old.Priority
+	}
+	if p.Weight <= 0 {
+		p.Weight = old.Weight
 	}
 	if err := p.normalize(); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -243,6 +293,32 @@ func (s *Server) apiChannelDisable(w http.ResponseWriter, r *http.Request) {
 	if err := s.db.SetChannelStatus(id, store.StatusManualDown); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) apiChannelsApply(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Order   []int64 `json:"order"`
+		Deleted []int64 `json:"deleted"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
+		return
+	}
+	if len(req.Order) == 0 && len(req.Deleted) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "没有需要保存的更改"})
+		return
+	}
+	if err := s.db.ApplyChannelOrder(req.Order, req.Deleted); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	manual := int64(s.db.GetSettingInt("manual_channel_id", 0))
+	for _, id := range req.Deleted {
+		if id == manual {
+			_ = s.db.SetSetting("manual_channel_id", "0")
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

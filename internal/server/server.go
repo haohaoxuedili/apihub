@@ -42,6 +42,7 @@ type Server struct {
 	attempts map[string]*loginAttempts
 
 	lastReq      atomic.Int64 // unix seconds of the previous relay request
+	inflight     atomic.Int64 // relay requests currently being processed
 	alertMu      sync.Mutex
 	quotaAlertAt map[int64]int64 // channel id -> last alert unix time
 }
@@ -154,6 +155,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/channels/{id}", s.authedAPI(s.apiChannelDetail))
 	mux.HandleFunc("PUT /api/channels/{id}", s.authedAPI(s.apiChannelUpdate))
 	mux.HandleFunc("DELETE /api/channels/{id}", s.authedAPI(s.apiChannelDelete))
+	mux.HandleFunc("POST /api/channels/apply", s.authedAPI(s.apiChannelsApply))
 	mux.HandleFunc("POST /api/channels/{id}/recover", s.authedAPI(s.apiChannelRecover))
 	mux.HandleFunc("POST /api/channels/{id}/disable", s.authedAPI(s.apiChannelDisable))
 	mux.HandleFunc("POST /api/channels/{id}/test", s.authedAPI(s.apiChannelTest))

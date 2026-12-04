@@ -260,18 +260,22 @@
   // ================= dashboard =================
   function initDashboard() {
     let range = '24h';
+    let from = 0, to = 0;
     const load = async () => {
       try {
-        const d = await api('/api/overview?range=' + range);
-        const t = d.totals;
+        const q = (from && to) ? `from=${from}&to=${to}` : `range=${range}`;
+        const d = await api('/api/overview?' + q);
+        const t = d.totals || {};
+        const live = d.live || {};
         $('#cards').innerHTML = [
-          card('请求数', nfmt(t.requests), `<span class="dot b"></span>`, `失败 ${nfmt(t.failed)} · 自动切换 ${nfmt(t.failovers)} 次`),
-          card('成功率', t.requests ? pct(t.success, t.requests) : '—', `<span class="dot ${t.failed ? 'a' : 'g'}"></span>`, `成功 ${nfmt(t.success)} / 共 ${nfmt(t.requests)}`),
-          card('Token 总量', compact(t.total_tokens), `<span class="dot b"></span>`, `输入 ${compact(t.prompt_tokens)} · 输出 ${compact(t.completion_tokens)}`),
-          card('平均延迟', t.requests ? dur(t.avg_latency_ms) : '—', `<span class="dot b"></span>`, `渠道 ${t.active_channels} 正常 / ${t.down_chans} 停用`)
+          card('当前并发', nfmt(d.concurrency || 0), '<span class="dot g"></span>', '正在处理的调用'),
+          card('当前 RPM', nfmt(live.rpm || 0), '<span class="dot b"></span>', '最近 60 秒请求数'),
+          card('当前 TPM', compact(live.tpm || 0), '<span class="dot b"></span>', '最近 60 秒 Token'),
+          card('请求数', nfmt(t.requests), '<span class="dot b"></span>', `成功 ${nfmt(t.success)} · 失败 ${nfmt(t.failed)}`),
+          card('Token 总量', compact(t.total_tokens), '<span class="dot b"></span>', `输入 ${compact(t.prompt_tokens)} · 输出 ${compact(t.completion_tokens)}`),
+          card('成功率', t.requests ? pct(t.success, t.requests) : '—', `<span class="dot ${t.failed ? 'a' : 'g'}"></span>`,
+            `平均 ${t.requests ? dur(t.avg_latency_ms) : '—'} · 自动切换 ${nfmt(t.failovers)}`)
         ].join('');
-        drawChart($('#chart'), d.series);
-        $('#chartHint').textContent = '请求数 · 成功数（虚线）';
         $('#updatedAt').textContent = '更新于 ' + time(Math.floor(Date.now() / 1000));
 
         const mode = d.mode === 'manual' ? 'manual' : 'auto';
@@ -322,7 +326,7 @@
         const rows = (d.channels || []).map((c) => `<tr>
           <td>${statusBadge(c)}</td>
           <td><a class="link" href="/channels/${c.id}">${esc(c.name)}</a></td>
-          <td class="mono">${esc(c.model)}</td>
+          <td class="mono">${esc(c.upstream_model || c.model)}</td>
           <td class="num">${c.priority}</td>
           <td class="num">${nfmt(c.attempts)}</td>
           <td class="num">${pct(c.successes, c.attempts)}</td>
@@ -330,10 +334,10 @@
           <td class="err-cell" title="${esc(c.last_error)}">${esc(c.last_error || '—')}</td>
         </tr>`);
         $('#channelTable').innerHTML = tableHTML([
-          { label: '状态' }, { label: '渠道' }, { label: '模型' }, { label: '优先级', cls: 'num' },
+          { label: '状态' }, { label: '渠道' }, { label: '模型 ID' }, { label: '优先级', cls: 'num' },
           { label: '请求', cls: 'num' }, { label: '成功率', cls: 'num' }, { label: 'Token', cls: 'num' },
           { label: '最近错误' }
-        ], rows, '去「渠道」添加第一个上游渠道');
+        ], rows, '去「渠道」添加第一个提供商');
 
         const errs = (d.errors || []).map((e) => `<div class="row" style="justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--line-soft)">
           <div style="min-width:0">
@@ -359,159 +363,194 @@
         ], recent, '还没有调用记录');
       } catch (e) { toast(e.message, 'bad'); }
     };
-    $$('#rangeSeg button').forEach((b) => b.onclick = () => {
-      $$('#rangeSeg button').forEach((x) => x.classList.remove('on'));
-      b.classList.add('on');
-      range = b.dataset.range;
-      load();
+    $$('#rangeSeg button').forEach((b) => {
+      b.onclick = () => {
+        $$('#rangeSeg button').forEach((x) => x.classList.remove('on'));
+        b.classList.add('on');
+        range = b.dataset.range;
+        from = to = 0;
+        $('#dateFrom').value = '';
+        $('#dateTo').value = '';
+        load();
+      };
     });
+    $('#applyDate').onclick = () => {
+      const f = $('#dateFrom').value, t = $('#dateTo').value;
+      if (!f || !t) { toast('请选择开始和结束日期', 'bad'); return; }
+      const fromTs = Math.floor(new Date(f + 'T00:00:00').getTime() / 1000);
+      const toTs = Math.floor(new Date(t + 'T23:59:59').getTime() / 1000);
+      if (toTs <= fromTs) { toast('结束日期不能早于开始日期', 'bad'); return; }
+      from = fromTs; to = toTs;
+      $$('#rangeSeg button').forEach((x) => x.classList.remove('on'));
+      load();
+    };
+    $('#clearDate').onclick = () => {
+      from = to = 0;
+      $('#dateFrom').value = '';
+      $('#dateTo').value = '';
+      range = '24h';
+      $$('#rangeSeg button').forEach((x) => x.classList.toggle('on', x.dataset.range === '24h'));
+      load();
+    };
     $('#refreshBtn').onclick = load;
     load();
     setInterval(() => {
       if (!document.hidden) load();
-    }, 30000);
+    }, 15000);
   }
+
   function card(label, value, dot, meta) {
     return `<div class="card stat"><div class="label">${dot}${label}</div><div class="value">${value}</div><div class="meta">${meta}</div></div>`;
   }
 
   // ================= channels =================
+
   function channelForm(ch) {
     ch = ch || {};
     return `<div class="form-grid">
-      <label class="field full">渠道名称 <span class="req">*</span>
-        <input type="text" id="f_name" value="${esc(ch.name || '')}" placeholder="例如 中转A / 官方直连">
-      </label>
-      <label class="field full">Base URL <span class="req">*</span>
-        <input type="text" id="f_url" value="${esc(ch.base_url || '')}" placeholder="https://api.example.com/v1">
-        <span class="form-help">不带 /chat/completions。以 /v1 结尾或直接域名均可。</span>
-      </label>
-      <label class="field full">API Key <span class="req">*</span>
-        <input type="password" id="f_key" value="" autocomplete="new-password" placeholder="${ch.id ? '留空表示不修改' : 'sk-...'}">
-      </label>
-      <label class="field full">上游模型 ID <span class="req">*</span>
+      <label class="field full">模型 ID <span class="req">*</span>
         <input type="text" id="f_model" value="${esc(ch.upstream_model || ch.model || '')}" placeholder="供应商那边的模型名，例如 deepseek-chat">
-        <span class="form-help">客户端统一调用「<span id="publicModelHint">${esc(PUBLIC_MODEL || '未设置')}</span>」，转发时替换为该渠道的模型名。</span>
       </label>
-      <label class="field">优先级
-        <input type="number" id="f_priority" value="${ch.priority || 100}" min="1">
-        <span class="form-help">数字越小越先调用</span>
+      <label class="field full">URL <span class="req">*</span>
+        <input type="text" id="f_url" value="${esc(ch.base_url || '')}" placeholder="https://api.example.com/v1">
+        <span class="form-help">填到 /v1 即可，不带 /chat/completions。</span>
       </label>
-      <label class="field">权重
-        <input type="number" id="f_weight" value="${ch.weight || 1}" min="1">
-        <span class="form-help">同优先级时权重高者优先</span>
-      </label>
-      <label class="field full">备注
-        <textarea id="f_note" placeholder="可选">${esc(ch.note || '')}</textarea>
+      <label class="field full">Key <span class="req">*</span>
+        <input type="password" id="f_key" value="" autocomplete="new-password" placeholder="${ch.id ? '留空表示不修改' : 'sk-...'}">
       </label>
     </div><div class="form-help" id="formErr" style="color:#ffb4b9;margin-top:10px"></div>`;
   }
 
   function readChannelForm() {
     return {
-      name: $('#f_name').value.trim(),
-      base_url: $('#f_url').value.trim(),
-      api_key: $('#f_key').value.trim(),
       model: $('#f_model').value.trim(),
-      priority: parseInt($('#f_priority').value, 10) || 100,
-      weight: parseInt($('#f_weight').value, 10) || 1,
-      note: $('#f_note').value.trim()
+      base_url: $('#f_url').value.trim(),
+      api_key: $('#f_key').value.trim()
     };
   }
 
   function initChannels() {
-    let all = [];
-    const render = () => {
-      const q = ($('#q').value || '').trim().toLowerCase();
-      const list = q ? all.filter((c) => (c.name + ' ' + c.model + ' ' + (c.upstream_model || '')).toLowerCase().includes(q)) : all;
-      const rows = list.map((c) => {
-        const idx = all.findIndex((x) => x.id === c.id);
-        const sort = `<td class="sort">
-          <button class="sortbtn" data-act="up" data-id="${c.id}" ${idx <= 0 ? 'disabled' : ''} title="上移，提高优先级">▲</button>
-          <button class="sortbtn" data-act="down" data-id="${c.id}" ${idx === all.length - 1 ? 'disabled' : ''} title="下移，降低优先级">▼</button>
-        </td>`;
-        return `<tr>${sort}
+    let rows = [];
+    let deleted = new Set();
+    let savedSig = '';
+    const sig = () => rows.filter((c) => !deleted.has(c.id)).map((c) => c.id).join(',')
+      + '|' + [...deleted].sort((a, b) => a - b).join(',');
+    const dirty = () => sig() !== savedSig;
+
+    const paint = () => {
+      const vis = rows.filter((c) => !deleted.has(c.id));
+      const trs = vis.map((c, idx) => `<tr>
+        <td class="sort">
+          <button class="sortbtn" data-act="up" data-id="${c.id}" ${idx === 0 ? 'disabled' : ''} title="上移，提高优先级">▲</button>
+          <button class="sortbtn" data-act="down" data-id="${c.id}" ${idx === vis.length - 1 ? 'disabled' : ''} title="下移，降低优先级">▼</button>
+        </td>
         <td>${statusBadge(c)}</td>
-        <td><a class="link" href="/channels/${c.id}">${esc(c.name)}</a>${c.note ? `<div class="dim" style="font-size:11.5px">${esc(c.note)}</div>` : ''}</td>
+        <td><a class="link" href="/channels/${c.id}">${esc(c.name)}</a>
+          <div class="dim" style="font-size:11px;word-break:break-all">${esc(c.base_url)}</div></td>
         <td class="mono">${esc(c.upstream_model || c.model)}</td>
-        <td class="num">${c.priority}</td>
+        <td class="num">${idx + 1}</td>
         <td class="num">${nfmt(c.attempts)}</td>
         <td class="num">${pct(c.successes, c.attempts)}</td>
         <td class="num">${compact(c.total_tokens)}</td>
-        <td class="num">${c.consecutive_fails || 0}</td>
         <td class="actions">
-          ${c.status !== 'active'
-            ? `<button class="btn sm" data-act="recover" data-id="${c.id}">恢复</button>`
-            : `<button class="btn sm ghost" data-act="disable" data-id="${c.id}">停用</button>`}
-          <button class="btn sm" data-act="test" data-id="${c.id}">测试</button>
           <button class="btn sm" data-act="edit" data-id="${c.id}">编辑</button>
+          <button class="btn sm" data-act="test" data-id="${c.id}">测试</button>
+          <button class="btn sm danger" data-act="del" data-id="${c.id}">删除</button>
         </td>
-      </tr>`;
-      });
+      </tr>`);
       $('#channelTable').innerHTML = tableHTML([
-        { label: '排序' }, { label: '状态' }, { label: '渠道' }, { label: '上游模型' }, { label: '优先级', cls: 'num' },
-        { label: '请求', cls: 'num' }, { label: '成功率', cls: 'num' }, { label: 'Token', cls: 'num' },
-        { label: '连续失败', cls: 'num' }, { label: '操作', cls: 'num' }
-      ], rows, '点击右上角「添加渠道」接入第一个上游');
+        { label: '排序' }, { label: '状态' }, { label: '提供商 / URL' }, { label: '模型 ID' },
+        { label: '优先级', cls: 'num' }, { label: '请求', cls: 'num' }, { label: '成功率', cls: 'num' },
+        { label: 'Token', cls: 'num' }, { label: '操作', cls: 'num' }
+      ], trs, '还没有提供商，点右上角「添加提供商」');
+      $('#saveBtn').disabled = !dirty();
+      $('#saveBtn').textContent = dirty() ? '保存更改' : '已保存';
+      $('#delHint').textContent = deleted.size ? `已标记删除 ${deleted.size} 个` : '';
+      $('#undoDel').style.display = deleted.size ? '' : 'none';
+      $('#hint').textContent = dirty()
+        ? '有未保存的更改：点右上角「保存更改」后生效，不影响正在进行的调用'
+        : '拖动箭头调整顺序、删除渠道后，点右上角「保存更改」生效';
     };
 
     const load = async () => {
       try {
         const d = await api('/api/channels');
-        all = d.channels || [];
-        render();
+        rows = d.channels || [];
+        deleted = new Set();
+        savedSig = sig();
+        paint();
       } catch (e) { toast(e.message, 'bad'); }
     };
 
     const edit = (ch) => {
-      const m = openModal(ch ? '编辑渠道' : '添加渠道', channelForm(ch),
+      const m = openModal(ch ? '编辑提供商' : '添加提供商', channelForm(ch),
         `<button class="btn" id="modalCancel">取消</button><button class="btn primary" id="modalSave">保存</button>`);
+      $('#modalCancel', m.box).onclick = m.close;
       $('#modalSave', m.box).onclick = async () => {
         const p = readChannelForm();
-        if (!p.name || !p.base_url || !p.model) { $('#formErr', m.box).textContent = '名称、Base URL、模型名不能为空'; return; }
-        if (!ch && !p.api_key) { $('#formErr', m.box).textContent = 'API Key 不能为空'; return; }
+        const err = $('#formErr', m.box);
+        if (!p.model || !p.base_url || (!ch && !p.api_key)) {
+          err.textContent = '模型 ID、URL、Key 都不能为空';
+          return;
+        }
         try {
           if (ch) await api('/api/channels/' + ch.id, { method: 'PUT', body: p });
           else await api('/api/channels', { method: 'POST', body: p });
           m.close();
-          toast('已保存', 'ok');
-          load();
-        } catch (e) { $('#formErr', m.box).textContent = e.message; }
+          toast(ch ? '已保存' : '已添加到最低优先级', 'ok');
+          await load();
+        } catch (e) { err.textContent = e.message; }
       };
     };
 
     $('#addBtn').onclick = () => edit(null);
-    api('/api/meta').then((m) => { PUBLIC_MODEL = m.public_model || ''; }).catch(() => {});
-    $('#q').addEventListener('input', render);
+    $('#undoDel').onclick = () => { deleted.clear(); paint(); };
+    $('#saveBtn').onclick = async () => {
+      try {
+        const order = rows.filter((c) => !deleted.has(c.id)).map((c) => c.id);
+        await api('/api/channels/apply', { method: 'POST', body: { order, deleted: [...deleted] } });
+        toast('已保存，下一次调用生效', 'ok');
+        await load();
+      } catch (e) { toast(e.message, 'bad'); }
+    };
+
     $('#channelTable').addEventListener('click', async (ev) => {
       const btn = ev.target.closest('button[data-act]');
       if (!btn) return;
       const id = btn.dataset.id;
-      const ch = all.find((c) => String(c.id) === String(id));
+      const ch = rows.find((x) => String(x.id) === String(id));
       const act = btn.dataset.act;
       try {
         if (act === 'edit') return edit(ch);
-        if (act === 'up' || act === 'down') {
-          await api('/api/channels/' + id + '/move', { method: 'POST', body: { direction: act } });
-          load();
+        if (act === 'del') {
+          deleted.add(ch.id);
+          paint();
+          toast('已标记删除，点右上角保存后生效', 'ok');
           return;
         }
-        if (act === 'recover') {
-          await api('/api/channels/' + id + '/recover', { method: 'POST', body: {} });
-          toast('渠道已恢复', 'ok');
-        } else if (act === 'disable') {
-          await api('/api/channels/' + id + '/disable', { method: 'POST', body: {} });
-          toast('渠道已停用', 'ok');
-        } else if (act === 'test') {
+        if (act === 'up' || act === 'down') {
+          const vis = rows.filter((x) => !deleted.has(x.id));
+          const i = vis.findIndex((x) => String(x.id) === String(id));
+          const j = i + (act === 'up' ? -1 : 1);
+          if (i < 0 || j < 0 || j >= vis.length) return;
+          [vis[i], vis[j]] = [vis[j], vis[i]];
+          rows = vis.concat(rows.filter((x) => deleted.has(x.id)));
+          paint();
+          return;
+        }
+        if (act === 'test') {
           btn.disabled = true; btn.textContent = '测试中…';
           const r = await api('/api/channels/' + id + '/test', { method: 'POST', body: {} });
           btn.disabled = false; btn.textContent = '测试';
-          if (r.ok) toast('连通正常 · ' + r.latency_ms + 'ms', 'ok');
+          if (r.ok) toast('连接正常 · ' + r.latency_ms + 'ms', 'ok');
           else toast('连接失败：' + (r.error || ('HTTP ' + r.status)), 'bad');
           return;
         }
-        load();
       } catch (e) { toast(e.message, 'bad'); }
+    });
+
+    window.addEventListener('beforeunload', (e) => {
+      if (dirty()) { e.preventDefault(); e.returnValue = ''; }
     });
     load();
   }

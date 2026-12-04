@@ -239,6 +239,15 @@ func scanChannel(s interface{ Scan(...any) error }) (*Channel, error) {
 
 func (d *DB) CreateChannel(c *Channel) error {
 	now := time.Now().Unix()
+	if c.Priority <= 0 {
+		// New providers go to the end of the call order by default.
+		var max int
+		_ = d.sql.QueryRow(`SELECT COALESCE(MAX(priority), 0) FROM channels`).Scan(&max)
+		c.Priority = max + 1
+	}
+	if c.Weight <= 0 {
+		c.Weight = 1
+	}
 	c.CreatedAt, c.UpdatedAt = now, now
 	res, err := d.sql.Exec(`INSERT INTO channels
 		(name, base_url, api_key, model, upstream_model, priority, weight, status, note, created_at, updated_at)
@@ -257,6 +266,37 @@ func (d *DB) UpdateChannel(c *Channel) error {
 		priority=?, weight=?, note=?, updated_at=? WHERE id=?`,
 		c.Name, c.BaseURL, c.APIKey, c.Model, c.UpstreamModel, c.Priority, c.Weight, c.Note, time.Now().Unix(), c.ID)
 	return err
+}
+
+// ApplyChannelOrder persists a staged UI change: delete some channels and set
+// the remaining call order in one transaction. In-flight requests keep using
+// the channel snapshot they already loaded.
+func (d *DB) ApplyChannelOrder(order, deleted []int64) error {
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	for _, id := range deleted {
+		if _, err := tx.Exec(`DELETE FROM channels WHERE id=?`, id); err != nil {
+			return err
+		}
+	}
+	for i, id := range order {
+		if _, err := tx.Exec(`UPDATE channels SET priority=?, updated_at=? WHERE id=?`, i+1, now, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// LiveMetrics returns requests and tokens in the trailing window.
+func (d *DB) LiveMetrics(seconds int64) (int64, int64, error) {
+	var reqs, tokens int64
+	err := d.sql.QueryRow(`SELECT COUNT(*), COALESCE(SUM(total_tokens), 0) FROM logs
+		WHERE final = 1 AND ts >= ?`, time.Now().Unix()-seconds).Scan(&reqs, &tokens)
+	return reqs, tokens, err
 }
 
 func (d *DB) DeleteChannel(id int64) error {

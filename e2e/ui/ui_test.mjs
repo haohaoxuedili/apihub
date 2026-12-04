@@ -114,12 +114,15 @@ try {
   // dashboard
   {
     const { w, errors } = await render('/');
-    const ok = await waitFor(() => w.document.querySelectorAll('#cards .card').length === 4
+    const ok = await waitFor(() => w.document.querySelectorAll('#cards .card').length === 6
       && w.document.querySelectorAll('#channelTable tbody tr').length >= 4
       && w.document.querySelectorAll('#recentTable tbody tr').length >= 1);
-    check('概览：4 张统计卡 + 渠道表 + 最近调用', ok,
+    check('概览：6 张指标卡 + 渠道表 + 最近调用', ok,
       `cards=${w.document.querySelectorAll('#cards .card').length} rows=${w.document.querySelectorAll('#channelTable tbody tr').length}`);
-    check('概览：趋势图已绘制', !!w.document.querySelector('#chart svg path.line'));
+    const bodyText = w.document.body.textContent || '';
+    check('概览：并发 / RPM / TPM 指标', bodyText.includes('当前并发') && bodyText.includes('当前 RPM') && bodyText.includes('当前 TPM'));
+    check('概览：无图表 + 日期筛选', !w.document.querySelector('#chart')
+      && !!w.document.querySelector('#dateFrom') && !!w.document.querySelector('#applyDate'));
     check('概览：运行模式切换存在', w.document.querySelectorAll('#modeSeg button').length === 2);
     const manualBtn = w.document.querySelector('#modeSeg button[data-mode="manual"]');
     if (manualBtn) manualBtn.click();
@@ -140,6 +143,16 @@ try {
     check('渠道列表含排序箭头', w.document.querySelectorAll('#channelTable button[data-act="up"]').length === 4
       && w.document.querySelectorAll('#channelTable button[data-act="down"]').length === 4);
     check('首行上移按钮禁用', w.document.querySelector('#channelTable tbody tr button[data-act="up"]').disabled === true);
+    check('渠道页：右上角添加/保存按钮', !!w.document.querySelector('#addBtn')
+      && !!w.document.querySelector('#saveBtn') && w.document.querySelector('#saveBtn').disabled === true);
+    const down = w.document.querySelector('#channelTable tbody tr button[data-act="down"]');
+    if (down) down.click();
+    await sleep(200);
+    const saveBtn = w.document.querySelector('#saveBtn');
+    check('渠道页：调序后进入待保存状态', saveBtn.disabled === false && saveBtn.textContent.includes('保存'));
+    check('渠道页：每行有编辑/测试/删除', w.document.querySelectorAll('#channelTable button[data-act="edit"]').length === 4
+      && w.document.querySelectorAll('#channelTable button[data-act="test"]').length === 4
+      && w.document.querySelectorAll('#channelTable button[data-act="del"]').length === 4);
     check('渠道页：无 JS 运行错误', errors.length === 0, errors[0] || '');
     w.close();
   }

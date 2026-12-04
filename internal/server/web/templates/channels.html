@@ -1,14 +1,18 @@
 {{define "content"}}
 <div class="toolbar">
-  <input id="q" type="search" placeholder="搜索渠道名 / 模型" style="max-width:260px" autocomplete="off">
+  <div class="dim" id="hint" style="font-size:12.5px">拖动箭头调整顺序、删除渠道后，点右上角「保存更改」生效</div>
   <div class="grow"></div>
-  <button class="btn primary" id="addBtn">＋ 添加渠道</button>
+  <span class="dim" id="delHint" style="font-size:12.5px"></span>
+  <button class="btn ghost" id="undoDel" style="display:none">撤销删除</button>
+  <button class="btn" id="saveBtn" disabled>已保存</button>
+  <button class="btn primary" id="addBtn">＋ 添加提供商</button>
 </div>
 <div id="channelTable"></div>
-<p class="dim" style="margin-top:12px;font-size:12px;line-height:1.7">
-  左侧箭头可上下调整渠道顺序，顺序即优先级：越靠前越先调用。<br>
+<p class="dim" style="margin-top:12px;font-size:12px;line-height:1.8">
+  顺序即优先级：越靠前越先调用。新添加的提供商默认排在最后。<br>
   自动模式：可自愈错误（429、5xx、连不上、超时）连续 2 次即降到下一渠道；网关静默 15 分钟后重试主渠道，再失败 2 次继续降级。<br>
   手动模式：只走概览页选定的渠道，报错直接返回，不会切换。<br>
-  无余额、Key 失效、模型不存在等错误会立刻停用渠道，需要点「恢复」才重新参与调用。
+  无余额、Key 失效、模型不存在等错误会立刻停用渠道，需要点「恢复」才重新参与调用。<br>
+  所有修改只影响之后的调用，已经发出的请求不会被中断。
 </p>
 {{end}}

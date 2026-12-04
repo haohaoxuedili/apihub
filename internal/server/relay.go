@@ -43,6 +43,9 @@ func (s *Server) relayHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.inflight.Add(1)
+	defer s.inflight.Add(-1)
+
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<20))
 	if err != nil {
 		openAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body too large")
