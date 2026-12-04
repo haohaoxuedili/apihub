@@ -98,6 +98,7 @@ func New(db *store.DB, logger *log.Logger) (*Server, error) {
 		"dashboard": "dashboard.html",
 		"channels":  "channels.html",
 		"channel":   "channel.html",
+		"keys":      "keys.html",
 		"logs":      "logs.html",
 		"settings":  "settings.html",
 	}
@@ -138,6 +139,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /setup", s.pageSetup)
 	mux.HandleFunc("GET /{$}", s.authed(s.page("dashboard")))
 	mux.HandleFunc("GET /channels", s.authed(s.page("channels")))
+	mux.HandleFunc("GET /keys", s.authed(s.page("keys")))
 	mux.HandleFunc("GET /channels/{id}", s.authed(s.page("channel")))
 	mux.HandleFunc("GET /logs", s.authed(s.page("logs")))
 	mux.HandleFunc("GET /settings", s.authed(s.page("settings")))

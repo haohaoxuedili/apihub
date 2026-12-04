@@ -778,6 +778,94 @@
     fillMeta().then(load);
   }
 
+  // ================= keys =================
+  function initKeys() {
+    let rows = [];
+    const maskOf = (k) => k.slice(0, 10) + '••••••' + k.slice(-4);
+    const paint = () => {
+      const trs = rows.map((k) => `<tr>
+        <td>${esc(k.name)}</td>
+        <td class="mono nowrap"><span data-kdisp="${k.id}">${esc(maskOf(k.key))}</span></td>
+        <td>${k.enabled ? '<span class="badge g">启用</span>' : '<span class="badge n">停用</span>'}</td>
+        <td class="dim nowrap">${time(k.created_at, true)}</td>
+        <td class="dim nowrap">${k.last_used_at ? ago(k.last_used_at) : '从未'}</td>
+        <td class="actions">
+          <button class="btn sm ghost" data-kact="show" data-id="${k.id}">显示</button>
+          <button class="btn sm" data-kact="copy" data-id="${k.id}">复制</button>
+          <button class="btn sm ghost" data-kact="toggle" data-id="${k.id}">${k.enabled ? '停用' : '启用'}</button>
+          <button class="btn sm danger" data-kact="del" data-id="${k.id}">删除</button>
+        </td></tr>`);
+      $('#keysBox').innerHTML = tableHTML([
+        { label: '名称' }, { label: '密钥' }, { label: '状态' }, { label: '创建时间' },
+        { label: '最近使用' }, { label: '操作', cls: 'num' }
+      ], trs, '还没有密钥，点右上角「添加密钥」');
+      const on = rows.filter((k) => k.enabled).length;
+      $('#keyHint').textContent = rows.length
+        ? `共 ${rows.length} 枚密钥，${on} 枚启用` : '密钥用于调用 /v1 接口，可添加多枚';
+    };
+    const load = async () => {
+      const d = await api('/api/keys');
+      rows = d.keys || [];
+      paint();
+    };
+    const reveal = (k) => {
+      const m = openModal('密钥已生成',
+        `<p style="margin:0 0 10px;color:var(--muted);font-size:13px">完整密钥只显示这一次，请复制保存：</p><div class="keybox">${esc(k.key)}</div>`,
+        `<button class="btn" id="copyNew">复制</button><button class="btn primary" id="okNew">我已保存</button>`);
+      $('#copyNew', m.box).onclick = async () => {
+        const ok = await copyText(k.key);
+        toast(ok ? '已复制' : '复制失败，请手动选择', ok ? 'ok' : 'bad');
+      };
+      $('#okNew', m.box).onclick = m.close;
+    };
+    $('#addKeyBtn').onclick = () => {
+      const m = openModal('添加密钥',
+        `<div class="form-grid"><label class="field full">名称 / 备注
+          <input type="text" id="newKeyName" placeholder="例如 客户端 A" autocomplete="off">
+          <span class="form-help">只用于识别，可留空自动命名。</span>
+        </label></div>`,
+        `<button class="btn" id="modalCancel">取消</button><button class="btn primary" id="modalSave">生成</button>`);
+      $('#modalSave', m.box).onclick = async () => {
+        try {
+          const d = await api('/api/keys', { method: 'POST', body: { name: $('#newKeyName', m.box).value.trim() } });
+          m.close();
+          await load();
+          reveal(d.key);
+        } catch (e) { toast(e.message, 'bad'); }
+      };
+    };
+    $('#keysBox').addEventListener('click', async (ev) => {
+      const b = ev.target.closest('button[data-kact]');
+      if (!b) return;
+      const k = rows.find((x) => String(x.id) === b.dataset.id);
+      if (!k) return;
+      try {
+        if (b.dataset.kact === 'show') {
+          const sp = $(`[data-kdisp="${k.id}"]`);
+          const on = !b.dataset.on;
+          sp.textContent = on ? k.key : maskOf(k.key);
+          b.dataset.on = on ? '1' : '';
+          b.textContent = on ? '隐藏' : '显示';
+        } else if (b.dataset.kact === 'copy') {
+          const ok = await copyText(k.key);
+          toast(ok ? '已复制' : '复制失败，请手动选择', ok ? 'ok' : 'bad');
+        } else if (b.dataset.kact === 'toggle') {
+          await api('/api/keys/' + k.id + '/toggle', { method: 'POST', body: { enabled: !k.enabled } });
+          await load();
+        } else if (b.dataset.kact === 'del') {
+          confirmModal('删除密钥', '删除后使用该密钥的客户端将无法调用。确定删除「' + k.name + '」？', '删除', async () => {
+            await api('/api/keys/' + k.id, { method: 'DELETE' });
+            await load();
+          }, true);
+        }
+      } catch (e) { toast(e.message, 'bad'); }
+    });
+    const base = location.origin;
+    $('#baseUrl').textContent = base + '/v1';
+    $('#example').textContent = `curl ${base}/v1/chat/completions -H "Authorization: Bearer ***" -H "Content-Type: application/json" -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}'`;
+    load().catch((e) => toast(e.message, 'bad'));
+  }
+
   // ================= settings =================
   function initSettings() {
     const loadSettings = async () => {
@@ -801,26 +889,10 @@
       $('#smtpPass').placeholder = s.smtp_password_set ? '已设置，留空不修改' : '未设置';
     };
 
-    const loadKeys = async () => {
-      const d = await api('/api/keys');
-      const rows = (d.keys || []).map((k) => `<tr>
-        <td>${esc(k.name)}</td>
-        <td class="mono">${esc(k.key.slice(0, 12))}…${esc(k.key.slice(-4))}</td>
-        <td class="dim nowrap">${time(k.created_at, true)}</td>
-        <td class="dim nowrap">${k.last_used_at ? ago(k.last_used_at) : '从未'}</td>
-        <td>${k.enabled ? '<span class="badge g">启用</span>' : '<span class="badge n">停用</span>'}</td>
-        <td class="actions">
-          <button class="btn sm" data-kact="copy" data-key="${esc(k.key)}">复制</button>
-          <button class="btn sm ghost" data-kact="toggle" data-id="${k.id}" data-enabled="${k.enabled ? 1 : 0}">${k.enabled ? '停用' : '启用'}</button>
-          <button class="btn sm danger" data-kact="del" data-id="${k.id}" data-name="${esc(k.name)}">删除</button>
-        </td>
-      </tr>`);
-      $('#keysBox').innerHTML = tableHTML([
-        { label: '备注' }, { label: '密钥' }, { label: '创建时间' }, { label: '最近使用' }, { label: '状态' }, { label: '操作', cls: 'num' }
-      ], rows, '还没有密钥，点击下方生成');
+    const loadBase = () => {
       const base = location.origin;
       $('#baseUrl').textContent = base + '/v1';
-      $('#example').textContent = `curl ${base}/v1/chat/completions -H "Authorization: Bearer <你的密钥>" -H "Content-Type: application/json" -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}'`;
+      $('#example').textContent = `curl ${base}/v1/chat/completions -H "Authorization: Bearer ***" -H "Content-Type: application/json" -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}'`;
     };
 
     const collectSettings = () => ({
@@ -865,37 +937,6 @@
       }
     };
 
-    $('#createKey').onclick = async () => {
-      try {
-        const d = await api('/api/keys', { method: 'POST', body: { name: $('#newKeyName').value } });
-        $('#newKeyName').value = '';
-        const m = openModal('新密钥已生成', `<p style="margin:0 0 10px;color:var(--muted);font-size:13px">完整密钥只在这里显示，请复制保存：</p><div class="keybox">${esc(d.key.key)}</div>`,
-          `<button class="btn primary" id="okKey">我已保存</button>`);
-        $('#okKey', m.box).onclick = m.close;
-        loadKeys();
-      } catch (e) { toast(e.message, 'bad'); }
-    };
-
-    $('#keysBox').addEventListener('click', async (ev) => {
-      const b = ev.target.closest('button[data-kact]');
-      if (!b) return;
-      const act = b.dataset.kact;
-      try {
-        if (act === 'copy') {
-          const ok = await copyText(b.dataset.key);
-          toast(ok ? '已复制' : '复制失败，请手动选择', ok ? 'ok' : 'bad');
-        } else if (act === 'toggle') {
-          await api('/api/keys/' + b.dataset.id + '/toggle', { method: 'POST', body: { enabled: b.dataset.enabled !== '1' } });
-          loadKeys();
-        } else if (act === 'del') {
-          confirmModal('删除密钥', '删除后使用该密钥的客户端将无法调用。确定删除「' + b.dataset.name + '」？', '删除', async () => {
-            await api('/api/keys/' + b.dataset.id, { method: 'DELETE' });
-            loadKeys();
-          }, true);
-        }
-      } catch (e) { toast(e.message, 'bad'); }
-    });
-
     $('#savePwd').onclick = async () => {
       try {
         await api('/api/password', { method: 'PUT', body: { old_password: $('#oldPwd').value, new_password: $('#newPwd').value } });
@@ -905,12 +946,13 @@
     };
 
     loadSettings().catch((e) => toast(e.message, 'bad'));
-    loadKeys().catch((e) => toast(e.message, 'bad'));
+    loadBase();
   }
 
   // ---------- boot ----------
   if (page === 'dashboard') initDashboard();
   else if (page === 'channels') initChannels();
+  else if (page === 'keys') initKeys();
   else if (page === 'channel') initChannelDetail();
   else if (page === 'logs') initLogs();
   else if (page === 'settings') initSettings();

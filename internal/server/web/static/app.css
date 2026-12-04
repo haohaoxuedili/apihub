@@ -127,7 +127,7 @@ label.field .req{color:var(--red)}
 .toolbar .grow{flex:1}
 
 /* ---------- table ---------- */
-.table-wrap{border:1px solid var(--line-soft);border-radius:var(--radius);overflow:hidden;background:var(--panel)}
+.table-wrap{border:1px solid var(--line-soft);border-radius:var(--radius);overflow-x:auto;background:var(--panel);-webkit-overflow-scrolling:touch}
 table{width:100%;border-collapse:collapse;font-size:13px}
 th{
   text-align:left;font-weight:500;font-size:11.5px;letter-spacing:.4px;color:var(--muted-2);
@@ -259,6 +259,10 @@ td.sort{width:34px;white-space:nowrap;padding-right:0}
 .nav a.on::after{content:"";position:absolute;left:-14px;top:9px;bottom:9px;width:2px;border-radius:2px;background:var(--accent)}
 .chart svg{display:block;width:100%;height:100%}
 .pager .pages .btn{min-width:78px;justify-content:center}
+.datebar{flex-wrap:wrap;gap:6px}
+.datebar input[type=date]{flex:1 1 130px;width:auto;max-width:none;min-width:0}
+.datebar .btn{flex:0 0 auto}
+@media(max-width:1100px){.table-wrap th.opt,.table-wrap td.opt{display:none}}
 .content{animation:fadein .22s ease-out}
 @keyframes fadein{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
@@ -296,6 +300,7 @@ td.sort{width:34px;white-space:nowrap;padding-right:0}
   .toolbar .btn{flex:1 1 auto}
   .pager{flex-wrap:wrap;gap:8px}
   .kv{grid-template-columns:96px 1fr}
+  .datebar{flex:1 1 100%;width:100%}
 }
 
 /* ---------- watches / very narrow screens ---------- */
@@ -332,4 +337,7 @@ td.sort{width:34px;white-space:nowrap;padding-right:0}
   .modal header h2{font-size:14px}
   .modal footer{padding:10px 14px;gap:8px}
   .modal footer .btn{flex:1 1 auto;justify-content:center}
+  .pager{flex-direction:column;align-items:stretch;gap:10px}
+  .pager .pages{justify-content:space-between}
+  .pager .pages .btn{flex:1 1 0;min-width:0}
 }

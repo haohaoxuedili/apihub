@@ -187,16 +187,31 @@ try {
     w.close();
   }
 
+  // keys
+  {
+    const { w, errors } = await render('/keys');
+    const ok = await waitFor(() => w.document.querySelectorAll('#keysBox tbody tr').length >= 1);
+    check('密钥页：列表渲染', ok, w.document.querySelectorAll('#keysBox tbody tr').length);
+    check('密钥页：添加/显示/复制/停止/删除按钮', !!w.document.querySelector('#addKeyBtn')
+      && w.document.querySelectorAll('#keysBox button[data-kact="show"]').length >= 1
+      && w.document.querySelectorAll('#keysBox button[data-kact="copy"]').length >= 1
+      && w.document.querySelectorAll('#keysBox button[data-kact="toggle"]').length >= 1
+      && w.document.querySelectorAll('#keysBox button[data-kact="del"]').length >= 1);
+    check('密钥页：调用地址', w.document.querySelector('#baseUrl').textContent.includes('/v1'));
+    w.document.querySelector('#addKeyBtn').click();
+    await sleep(150);
+    check('密钥页：添加弹窗', !!w.document.querySelector('#newKeyName'));
+    check('密钥页：无 JS 运行错误', errors.length === 0, errors[0] || '');
+    w.close();
+  }
+
   // settings
   {
     const { w, errors } = await render('/settings');
-    const ok = await waitFor(() => w.document.querySelector('#keysBox table') !== null
+    const ok = await waitFor(() => (w.document.querySelector('#failThreshold').value || '') !== ''
       && w.document.querySelector('#baseUrl').textContent.includes('/v1'));
-    check('设置页：密钥表格 + 调用地址', ok);
-    check('设置页：多密钥管理按钮', w.document.querySelectorAll('#keysBox button[data-kact="copy"]').length >= 1
-      && w.document.querySelectorAll('#keysBox button[data-kact="toggle"]').length >= 1
-      && w.document.querySelectorAll('#keysBox button[data-kact="del"]').length >= 1);
-    check('布局：移动端导航标签与主题色', w.document.querySelectorAll('.nav a .lbl').length === 4
+    check('设置页：调用地址 + 密钥入口', ok && !!w.document.querySelector('a[href="/keys"]'));
+    check('布局：移动端导航标签与主题色', w.document.querySelectorAll('.nav a .lbl').length === 5
       && !!w.document.querySelector('meta[name="theme-color"]'));
     check('设置页：故障转移参数已填充', (w.document.querySelector('#failThreshold').value || '') !== '');
     check('设置页：对外模型与 SMTP 字段存在', !!w.document.querySelector('#publicModel')

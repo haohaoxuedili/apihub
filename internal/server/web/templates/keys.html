@@ -1,0 +1,15 @@
+{{define "content"}}
+<div class="toolbar">
+  <div class="dim" id="keyHint" style="font-size:12.5px">密钥用于调用 /v1 接口，可添加多枚、随时停用或删除</div>
+  <div class="grow"></div>
+  <button class="btn primary" id="addKeyBtn">＋ 添加密钥</button>
+</div>
+<div id="keysBox"></div>
+<div class="card" style="margin-top:14px">
+  <h3>调用地址</h3>
+  <div class="kv">
+    <div class="k">Base URL</div><div class="v" id="baseUrl">—</div>
+    <div class="k">调用示例</div><div class="v" id="example">—</div>
+  </div>
+</div>
+{{end}}

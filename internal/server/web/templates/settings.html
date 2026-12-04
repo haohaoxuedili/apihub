@@ -87,15 +87,13 @@
 
   <div class="card">
     <h3>接入密钥 <span class="hint">调用 /v1 接口时使用</span></h3>
-    <div id="keysBox"></div>
-    <div class="row" style="margin-top:12px">
-      <input type="text" id="newKeyName" placeholder="密钥备注，例如 客户端 A" style="max-width:260px">
-      <button class="btn" id="createKey">生成新密钥</button>
-    </div>
-    <div class="hr" style="margin:16px 0"></div>
     <div class="kv">
       <div class="k">Base URL</div><div class="v" id="baseUrl">—</div>
       <div class="k">调用示例</div><div class="v" id="example">—</div>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <a class="btn primary" href="/keys">管理密钥 →</a>
+      <span class="dim" style="font-size:12px">添加、停用、删除多枚密钥</span>
     </div>
   </div>
 
