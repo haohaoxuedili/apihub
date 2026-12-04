@@ -176,6 +176,12 @@ try {
       && w.document.querySelectorAll('#fChannel option').length >= 5);
     check('日志页：列表 + 渠道筛选下拉', ok,
       `rows=${w.document.querySelectorAll('#logsTable tbody tr').length} opts=${w.document.querySelectorAll('#fChannel option').length}`);
+    check('日志页：时间/密钥/渠道筛选齐全', !!w.document.querySelector('#fRange')
+      && !!w.document.querySelector('#fKey')
+      && w.document.querySelectorAll('#fKey option').length >= 2
+      && !!w.document.querySelector('#customFromWrap'));
+    const labelled = w.document.querySelectorAll('#logsTable tbody td[data-label]').length;
+    check('日志页：单元格带响应式标签', labelled >= 10, labelled);
     check('日志页：分页信息', w.document.querySelector('#pager .pages') !== null);
     check('日志页：无 JS 运行错误', errors.length === 0, errors[0] || '');
     w.close();
@@ -187,6 +193,11 @@ try {
     const ok = await waitFor(() => w.document.querySelector('#keysBox table') !== null
       && w.document.querySelector('#baseUrl').textContent.includes('/v1'));
     check('设置页：密钥表格 + 调用地址', ok);
+    check('设置页：多密钥管理按钮', w.document.querySelectorAll('#keysBox button[data-kact="copy"]').length >= 1
+      && w.document.querySelectorAll('#keysBox button[data-kact="toggle"]').length >= 1
+      && w.document.querySelectorAll('#keysBox button[data-kact="del"]').length >= 1);
+    check('布局：移动端导航标签与主题色', w.document.querySelectorAll('.nav a .lbl').length === 4
+      && !!w.document.querySelector('meta[name="theme-color"]'));
     check('设置页：故障转移参数已填充', (w.document.querySelector('#failThreshold').value || '') !== '');
     check('设置页：对外模型与 SMTP 字段存在', !!w.document.querySelector('#publicModel')
       && !!w.document.querySelector('#smtpHost') && !!w.document.querySelector('#testMail'));

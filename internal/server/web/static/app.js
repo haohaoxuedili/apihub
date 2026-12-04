@@ -228,6 +228,29 @@
       `<th class="${h.cls || ''}">${h.label}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
   }
 
+  // Copy header labels onto cells so small screens can render each row as a
+  // stacked card (CSS uses td::before{content:attr(data-label)}).
+  function decorateTables() {
+    document.querySelectorAll('.table-wrap table').forEach((t) => {
+      const heads = [...t.querySelectorAll('thead th')];
+      t.querySelectorAll('tbody tr').forEach((tr) => {
+        [...tr.children].forEach((td, i) => {
+          const h = heads[i];
+          if (!h) return;
+          const label = h.textContent.trim();
+          if (label) td.setAttribute('data-label', label);
+          if (h.classList.contains('opt')) td.classList.add('opt');
+          if (h.classList.contains('num')) td.classList.add('num');
+        });
+      });
+    });
+  }
+  let decorateTimer = 0;
+  new MutationObserver(() => {
+    clearTimeout(decorateTimer);
+    decorateTimer = setTimeout(decorateTables, 20);
+  }).observe(document.body, { childList: true, subtree: true });
+
   // ---------- modal ----------
   function openModal(title, bodyHTML, footerHTML) {
     const bg = $('#modal');
@@ -292,7 +315,7 @@
           </div>
           <div id="manualWrap" style="display:${mode === 'manual' ? 'block' : 'none'}">
             <div class="dim" style="font-size:12px;margin-bottom:6px">固定使用的渠道</div>
-            <select id="manualSel" style="min-width:200px">${opts || '<option value="0">（暂无渠道）</option>'}</select>
+            <select id="manualSel" style="width:100%;max-width:220px">${opts || '<option value="0">（暂无渠道）</option>'}</select>
           </div>
           <div class="grow"></div>
           <div class="dim" style="font-size:12px;max-width:430px;line-height:1.7">
@@ -335,8 +358,8 @@
         </tr>`);
         $('#channelTable').innerHTML = tableHTML([
           { label: '状态' }, { label: '渠道' }, { label: '模型 ID' }, { label: '优先级', cls: 'num' },
-          { label: '请求', cls: 'num' }, { label: '成功率', cls: 'num' }, { label: 'Token', cls: 'num' },
-          { label: '最近错误' }
+          { label: '请求', cls: 'num' }, { label: '成功率', cls: 'num' }, { label: 'Token', cls: 'num opt' },
+          { label: '最近错误', cls: 'opt' }
         ], rows, '去「渠道」添加第一个提供商');
 
         const errs = (d.errors || []).map((e) => `<div class="row" style="justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--line-soft)">
@@ -714,20 +737,20 @@
         const rows = (d.logs || []).map((l) => `<tr>
           <td class="mono dim nowrap">${time(l.ts, true)}</td>
           <td><a class="link" href="/channels/${l.channel_id}">${esc(l.channel_name || '—')}</a></td>
+          <td class="mono dim nowrap">${esc(l.api_key_name || '—')}</td>
           <td class="mono">${esc(l.req_model)}</td>
           <td class="mono dim">${esc(l.path.replace('/v1/', ''))}</td>
           <td class="num">${nfmt(l.prompt_tokens)}</td>
           <td class="num">${nfmt(l.completion_tokens)}</td>
           <td class="num">${dur(l.latency_ms)}${l.first_byte_ms ? `<span class="dim"> / ${l.first_byte_ms}ms</span>` : ''}</td>
           <td>${resultBadge(l.ok)}${l.final ? '' : '<span class="badge n" style="margin-left:4px">重试中</span>'}</td>
-          <td class="mono dim nowrap">${esc(l.api_key_name || '—')}</td>
           <td class="mono dim nowrap">${esc(l.request_id)}</td>
           <td class="err-cell" title="${esc(l.err)}">${esc(l.err || '—')}</td>
         </tr>`);
         $('#logsTable').innerHTML = tableHTML([
-          { label: '时间' }, { label: '渠道' }, { label: '模型' }, { label: '接口' },
-          { label: '输入', cls: 'num' }, { label: '输出', cls: 'num' }, { label: '耗时', cls: 'num' },
-          { label: '结果' }, { label: '密钥' }, { label: '请求 ID' }, { label: '错误' }
+          { label: '时间' }, { label: '渠道' }, { label: '密钥' }, { label: '模型' },
+          { label: '接口', cls: 'opt' }, { label: '输入', cls: 'num' }, { label: '输出', cls: 'num' },
+          { label: '耗时', cls: 'num' }, { label: '结果' }, { label: '请求 ID', cls: 'opt' }, { label: '错误' }
         ], rows, '调整筛选条件试试');
 
         const pages = Math.max(1, Math.ceil(total / pageSize));
