@@ -167,6 +167,10 @@ def main():
         check("上游模型被改写为渠道模型", b'"model": "model-b"' in body or b'"model":"model-b"' in body,
               body[:160])
 
+        st, d = api("POST", f'/api/channels/{b["id"]}/test', {})
+        check("渠道测试发真实请求并返回 Token", st == 200 and d.get("ok") is True
+              and "tokens" in d and d.get("latency_ms") is not None, d)
+
         relay({"model": MODEL, "messages": [{"role": "user", "content": "hi"}]}, key)
         ch = by_name()
         check("连续 2 次失败后 A 自动降级", ch["A-限流"]["status"] == "auto_down", ch["A-限流"]["status"])

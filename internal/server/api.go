@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -381,16 +383,27 @@ func (s *Server) apiChannelTest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "渠道不存在"})
 		return
 	}
+	model := c.UpstreamModel
+	if model == "" {
+		model = c.Model
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"model":      model,
+		"messages":   []map[string]string{{"role": "user", "content": "hi"}},
+		"max_tokens": 1,
+		"stream":     false,
+	})
 	start := time.Now()
-	url := joinURL(c.BaseURL, "/v1/models")
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, url, nil)
+	url := joinURL(c.BaseURL, "/v1/chat/completions")
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	req.Header.Set("User-Agent", "apihub/1.0")
-	client := &http.Client{Timeout: 12 * time.Second, Transport: s.client.Transport}
+	client := &http.Client{Timeout: 25 * time.Second, Transport: s.client.Transport}
 	resp, err := client.Do(req)
 	lat := time.Since(start).Milliseconds()
 	if err != nil {
@@ -398,14 +411,24 @@ func (s *Server) apiChannelTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode/100 != 2 {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	var env struct {
+		Error json.RawMessage `json:"error"`
+		Usage struct {
+			TotalTokens int `json:"total_tokens"`
+		} `json:"usage"`
+	}
+	_ = json.Unmarshal(body, &env)
+	if resp.StatusCode/100 != 2 || len(env.Error) > 0 {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": false, "status": resp.StatusCode, "latency_ms": lat, "error": extractError(body),
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": resp.StatusCode, "latency_ms": lat})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "status": resp.StatusCode, "latency_ms": lat,
+		"tokens": env.Usage.TotalTokens, "model": model,
+	})
 }
 
 func (s *Server) apiLogs(w http.ResponseWriter, r *http.Request) {

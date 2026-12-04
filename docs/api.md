@@ -129,7 +129,7 @@ GET /api/overview?range=24h
 | PUT | `/api/channels/{id}` | 更新；`api_key` 传空字符串表示不修改 |
 | DELETE | `/api/channels/{id}` | 删除（历史日志保留） |
 | POST | `/api/channels/apply` | 一次性保存排序与删除：`{"order":[3,1,2],"deleted":[4]}` |
-| POST | `/api/channels/{id}/test` | 连通性测试（GET 上游 `/v1/models`，12s 超时） |
+| POST | `/api/channels/{id}/test` | 真实调用测试：向 `{base_url}/v1/chat/completions` 发 `max_tokens=1` 的请求，25s 超时，返回 `ok`、`latency_ms`、`tokens`、`model` |
 | POST | `/api/channels/{id}/move` | 上移/下移渠道：`{"direction":"up"｜"down"}` |
 | POST | `/api/channels/{id}/recover` | 恢复为 `active`，连续失败清零 |
 | POST | `/api/channels/{id}/disable` | 手动停用为 `manual_down` |

@@ -565,7 +565,7 @@
           btn.disabled = true; btn.textContent = '测试中…';
           const r = await api('/api/channels/' + id + '/test', { method: 'POST', body: {} });
           btn.disabled = false; btn.textContent = '测试';
-          if (r.ok) toast('连接正常 · ' + r.latency_ms + 'ms', 'ok');
+          if (r.ok) toast('连接正常 · ' + r.latency_ms + 'ms · 消耗 ' + (r.tokens || 0) + ' tokens', 'ok');
           else toast('连接失败：' + (r.error || ('HTTP ' + r.status)), 'bad');
           return;
         }
@@ -666,7 +666,7 @@
           const b = ev.target; b.disabled = true; b.textContent = '测试中…';
           const r = await api('/api/channels/' + id + '/test', { method: 'POST', body: {} });
           b.disabled = false; b.textContent = '测试连通';
-          r.ok ? toast('连通正常 · ' + r.latency_ms + 'ms', 'ok') : toast('连接失败：' + (r.error || ('HTTP ' + r.status)), 'bad');
+          r.ok ? toast('连通正常 · ' + r.latency_ms + 'ms · 消耗 ' + (r.tokens || 0) + ' tokens', 'ok') : toast('连接失败：' + (r.error || ('HTTP ' + r.status)), 'bad');
         };
         const rec = $('#btnRecover'), dis = $('#btnDisable');
         if (rec) rec.onclick = async () => {
