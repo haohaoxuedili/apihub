@@ -6,21 +6,24 @@
       <label class="field">站点名称
         <input type="text" id="siteName" placeholder="API 聚合台">
       </label>
-      <div></div>
+      <label class="field">对外模型 ID
+        <input type="text" id="publicModel" placeholder="例如 gpt-4o-mini">
+        <span class="form-help">客户端只能调用这一个模型名，网关在渠道之间自动切换。</span>
+      </label>
     </div>
     <div class="row" style="margin-top:14px"><div class="grow"></div><button class="btn primary" id="saveSite">保存</button></div>
   </div>
 
   <div class="card">
-    <h3>故障转移 <span class="hint">决定何时自动切换到下一优先级渠道</span></h3>
+    <h3>故障转移 <span class="hint">决定何时切换、何时回到主渠道</span></h3>
     <div class="form-grid">
       <label class="field">连续失败次数阈值
         <input type="number" id="failThreshold" min="1" max="10">
         <span class="form-help">同一渠道连续出现可自愈错误达到该次数后自动降级。默认 2。</span>
       </label>
-      <label class="field">自动降级冷却（秒）
-        <input type="number" id="cooldown" min="5" max="3600">
-        <span class="form-help">冷却结束后渠道自动回到可用状态并重新参与调用。</span>
+      <label class="field">静默重试间隔（分钟）
+        <input type="number" id="recoverIdle" min="1" max="1440">
+        <span class="form-help">降级后，网关静默这么久（期间无新请求）才会把主渠道放回候选。默认 15 分钟。</span>
       </label>
       <label class="field">单次请求最多尝试渠道数
         <input type="number" id="maxAttempts" min="1" max="20">
@@ -36,6 +39,50 @@
       </label>
     </div>
     <div class="row" style="margin-top:14px"><div class="grow"></div><button class="btn primary" id="saveFailover">保存</button></div>
+  </div>
+
+  <div class="card">
+    <h3>邮件提醒 <span class="hint">渠道余额不足时通知</span></h3>
+    <div class="form-grid">
+      <label class="field">SMTP 服务器
+        <input type="text" id="smtpHost" placeholder="smtp.example.com" autocomplete="off">
+      </label>
+      <label class="field">端口
+        <input type="number" id="smtpPort" min="1" max="65535" placeholder="587">
+      </label>
+      <label class="field">用户名
+        <input type="text" id="smtpUser" placeholder="可选" autocomplete="off">
+      </label>
+      <label class="field">密码 / 授权码
+        <input type="password" id="smtpPass" placeholder="留空表示不修改" autocomplete="new-password">
+      </label>
+      <label class="field">发件人
+        <input type="text" id="smtpFrom" placeholder="alert@example.com" autocomplete="off">
+      </label>
+      <label class="field">收件人
+        <input type="text" id="smtpTo" placeholder="me@example.com，多个用逗号分隔" autocomplete="off">
+      </label>
+      <label class="field">连接方式
+        <select id="smtpTls">
+          <option value="0">STARTTLS（常用 587）</option>
+          <option value="1">SSL/TLS（常用 465）</option>
+        </select>
+      </label>
+      <label class="field">告警开关
+        <select id="alertEnabled">
+          <option value="1">开启</option>
+          <option value="0">关闭</option>
+        </select>
+      </label>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button class="btn" id="testMail">发送测试邮件</button>
+      <div class="grow"></div>
+      <button class="btn primary" id="saveMail">保存</button>
+    </div>
+    <p class="dim" style="font-size:12px;margin:10px 0 0;line-height:1.7">
+      只在渠道因余额不足被停用时发送，同一渠道 1 小时内最多一封。密码保存在本地数据库中，请限制 data/ 目录权限。
+    </p>
   </div>
 
   <div class="card">

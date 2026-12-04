@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
-"""End-to-end test for the API gateway: failover, manual recovery, stats, logs."""
+"""End-to-end test: single public model, failover, idle recovery, manual mode,
+priority arrows, quota e-mail, logs and stats."""
+import base64
+import http.cookiejar
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -9,12 +13,13 @@ import sys
 import time
 import urllib.error
 import urllib.request
-import http.cookiejar
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:18080")
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 DATA = os.path.join(HERE, "tmp-data")
+MAILDIR = os.path.join(HERE, "tmp-mail")
+MODEL = "gpt-test"
 
 failures = []
 checks = 0
@@ -23,8 +28,7 @@ checks = 0
 def check(name, cond, extra=""):
     global checks
     checks += 1
-    mark = "PASS" if cond else "FAIL"
-    print(f"[{mark}] {name}{(' — ' + str(extra)) if extra else ''}")
+    print(f"[{'PASS' if cond else 'FAIL'}] {name}{(' — ' + str(extra)) if extra else ''}")
     if not cond:
         failures.append(name)
 
@@ -46,9 +50,8 @@ def raw(method, path, payload=None, headers=None, opener_=None):
     if headers:
         h.update(headers)
     req = urllib.request.Request(BASE + path, data=data, headers=h, method=method)
-    op = opener_ or opener
     try:
-        with op.open(req, timeout=30) as r:
+        with (opener_ or opener).open(req, timeout=30) as r:
             return r.status, r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
@@ -62,11 +65,13 @@ def api(method, path, payload=None):
         return status, {}
 
 
-def relay(payload, key, stream=False):
-    data = json.dumps(payload).encode()
-    req = urllib.request.Request(BASE + "/v1/chat/completions", data=data,
-                                 headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
-                                 method="POST")
+def relay(payload, key):
+    req = urllib.request.Request(
+        BASE + "/v1/chat/completions",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
+        method="POST",
+    )
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return r.status, r.read(), dict(r.headers)
@@ -92,19 +97,50 @@ def channel(payload):
     return d["channel"]
 
 
-def channels_by_name():
+def channels():
     st, d = api("GET", "/api/channels")
-    if "channels" not in d:
-        raise SystemExit(f"DEBUG /api/channels -> {st} {d} cookies={[c.name for c in jar]}")
-    return {c["name"]: c for c in d["channels"]}
+    assert st == 200 and "channels" in d, (st, d)
+    return d["channels"]
+
+
+def by_name():
+    return {c["name"]: c for c in channels()}
+
+
+def settings(**kw):
+    st, d = api("PUT", "/api/settings", kw)
+    assert st == 200, d
+
+
+def mails():
+    out = []
+    if not os.path.isdir(MAILDIR):
+        return out
+    for name in sorted(os.listdir(MAILDIR)):
+        raw_msg = open(os.path.join(MAILDIR, name), "rb").read().decode("utf-8", "replace")
+        head, _, body = raw_msg.partition("\r\n\r\n")
+        try:
+            text = base64.b64decode("".join(body.split())).decode("utf-8", "replace")
+        except Exception:
+            text = body
+        subj = ""
+        m = re.search(r"Subject: =\?UTF-8\?B\?([^?]+)\?=", head)
+        if m:
+            subj = base64.b64decode(m.group(1)).decode("utf-8", "replace")
+        out.append(subj + "\n" + text)
+    return out
 
 
 def main():
-    if os.path.isdir(DATA):
-        shutil.rmtree(DATA)
+    for path in (DATA, MAILDIR):
+        if os.path.isdir(path):
+            shutil.rmtree(path)
     os.makedirs(DATA)
     mock = subprocess.Popen([sys.executable, os.path.join(HERE, "mock_upstream.py")],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    smtp = subprocess.Popen([sys.executable, os.path.join(HERE, "mock_smtp.py")],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            env=dict(os.environ, SMTP_PORT="2525", SMTP_OUT=MAILDIR))
     env = dict(os.environ, ADDR=":18080", DATA_DIR=DATA)
     gw = subprocess.Popen([os.path.join(ROOT, "apihub")], env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -116,132 +152,165 @@ def main():
         check("初始化创建管理员", st == 200 and d.get("api_key", "").startswith("sk-apihub-"), st)
         key = d.get("api_key", "")
 
-        st, body = raw("GET", "/")
-        check("登录后可打开控制台", st == 200 and "概览".encode() in body, st)
+        settings(public_model=MODEL, fail_threshold=2, recover_idle_seconds=2, max_attempts=5, mode="auto",
+                 smtp_host="127.0.0.1", smtp_port=2525, smtp_from="alert@test.local",
+                 smtp_to="me@test.local", smtp_tls=False, alert_enabled=True)
 
         a = channel({"name": "A-限流", "base_url": "http://127.0.0.1:9101", "api_key": "k1",
-                     "model": "m1", "priority": 10})
+                     "model": "model-a", "priority": 10})
         b = channel({"name": "B-正常", "base_url": "http://127.0.0.1:9102/v1", "api_key": "k2",
-                     "model": "m1", "priority": 20})
+                     "model": "model-b", "priority": 20})
 
-        st, body, hdr = relay({"model": "m1", "messages": [{"role": "user", "content": "hi"}]}, key)
-        check("首次请求 429 后自动切换成功", st == 200 and b"pong" in body, st)
+        st, body, hdr = relay({"model": MODEL, "messages": [{"role": "user", "content": "hi"}]}, key)
+        check("主渠道 429 后自动切换", st == 200 and b"pong" in body, st)
         check("响应头标记实际渠道", hdr.get("X-Apihub-Channel") == str(b["id"]), hdr.get("X-Apihub-Channel"))
+        check("上游模型被改写为渠道模型", b'"model": "model-b"' in body or b'"model":"model-b"' in body,
+              body[:160])
 
-        st, body, _ = relay({"model": "m1", "messages": [{"role": "user", "content": "hi"}]}, key)
-        check("第二次请求仍成功", st == 200, st)
-        ch = channels_by_name()
-        check("连续 2 次失败后 A 自动降级", ch["A-限流"]["status"] == "auto_down",
-              ch["A-限流"]["status"])
+        relay({"model": MODEL, "messages": [{"role": "user", "content": "hi"}]}, key)
+        ch = by_name()
+        check("连续 2 次失败后 A 自动降级", ch["A-限流"]["status"] == "auto_down", ch["A-限流"]["status"])
         check("失败计数为 2", ch["A-限流"]["consecutive_fails"] == 2, ch["A-限流"]["consecutive_fails"])
 
         before = ch["A-限流"]["attempts"]
-        st, body, _ = relay({"model": "m1", "messages": [{"role": "user", "content": "hi"}]}, key)
-        ch = channels_by_name()
-        check("降级后不再调用 A", st == 200 and ch["A-限流"]["attempts"] == before,
+        st, _, hdr = relay({"model": MODEL, "messages": [{"role": "user", "content": "hi"}]}, key)
+        ch = by_name()
+        check("降级期间不再调用 A", st == 200 and ch["A-限流"]["attempts"] == before,
               f'{before} -> {ch["A-限流"]["attempts"]}')
-
-        c = channel({"name": "C-无余额", "base_url": "http://127.0.0.1:9103", "api_key": "k3",
-                     "model": "m1", "priority": 5})
-        st, body, hdr = relay({"model": "m1", "messages": [{"role": "user", "content": "hi"}]}, key)
-        ch = channels_by_name()
-        check("无余额错误时立即停用 C", ch["C-无余额"]["status"] == "manual_down",
-              ch["C-无余额"]["status"])
-        check("同一次请求仍由 B 兜底成功", st == 200 and hdr.get("X-Apihub-Channel") == str(b["id"]),
-              (st, hdr.get("X-Apihub-Channel")))
-
-        time.sleep(2)
-        ch = channels_by_name()
-        check("人工恢复前 C 不会被冷却自动拉起", ch["C-无余额"]["status"] == "manual_down")
-
-        st, d = api("POST", f'/api/channels/{c["id"]}/recover', {})
-        ch = channels_by_name()
-        check("点击恢复后 C 回到正常", st == 200 and ch["C-无余额"]["status"] == "active",
-              ch["C-无余额"]["status"])
-        api("POST", f'/api/channels/{c["id"]}/disable', {})
-
-        d2 = channel({"name": "B2-流式", "base_url": "http://127.0.0.1:9102", "api_key": "k4",
-                      "model": "m2", "priority": 10})
-        st, body, hdr = relay({"model": "m2", "messages": [{"role": "user", "content": "hi"}], "stream": True}, key, True)
-        text = body.decode("utf-8", "replace")
-        check("流式请求透传", st == 200 and "pong" in text and "[DONE]" in text,
-              f"{st} len={len(body)} head={text[:160]!r}")
-        check("流式 Content-Type", "text/event-stream" in hdr.get("Content-Type", ""), hdr.get("Content-Type"))
-
-        e = channel({"name": "E-连不上", "base_url": "http://127.0.0.1:9105", "api_key": "k5",
-                     "model": "m3", "priority": 10})
-        f = channel({"name": "F-兜底", "base_url": "http://127.0.0.1:9102", "api_key": "k6",
-                     "model": "m3", "priority": 20})
-        st, body, hdr = relay({"model": "m3", "messages": [{"role": "user", "content": "hi"}]}, key)
-        ch = channels_by_name()
-        check("连接失败自动切换", st == 200 and hdr.get("X-Apihub-Channel") == str(f["id"]), st)
-        check("连接失败计入连续失败", ch["E-连不上"]["consecutive_fails"] == 1,
-              ch["E-连不上"]["consecutive_fails"])
-
-        g = channel({"name": "G-坏Key", "base_url": "http://127.0.0.1:9104", "api_key": "k7",
-                     "model": "m4", "priority": 10})
-        h = channel({"name": "H-兜底", "base_url": "http://127.0.0.1:9102", "api_key": "k8",
-                     "model": "m4", "priority": 20})
-        st, body, hdr = relay({"model": "m4", "messages": [{"role": "user", "content": "hi"}]}, key)
-        ch = channels_by_name()
-        check("Key 失效立即转人工", ch["G-坏Key"]["status"] == "manual_down", ch["G-坏Key"]["status"])
-        check("坏 Key 渠道被跳过由 H 兜底", st == 200 and hdr.get("X-Apihub-Channel") == str(h["id"]), st)
-
-        st, body, _ = relay({"model": "m1", "messages": []}, "sk-wrong-key")
-        check("错误密钥被拒绝", st == 401, st)
-
-        st, body, _ = relay({"model": "no-such-model", "messages": []}, key)
-        check("没有可用渠道返回 503", st == 503, st)
 
         req = urllib.request.Request(BASE + "/v1/models", headers={"Authorization": "Bearer " + key})
         with urllib.request.urlopen(req) as r:
             models = [m["id"] for m in json.loads(r.read())["data"]]
-        check("模型列表聚合渠道模型", set(["m1", "m2", "m3", "m4"]).issubset(set(models)), models)
+        check("/v1/models 只暴露一个模型", models == [MODEL], models)
+
+        st, body, _ = relay({"model": "other-model", "messages": []}, key)
+        check("其他模型名被拒绝", st == 404, st)
+
+        time.sleep(3)
+        st, _, hdr = relay({"model": MODEL, "messages": [{"role": "user", "content": "hi"}]}, key)
+        ch = by_name()
+        check("静默期后重新尝试主渠道", st == 200 and hdr.get("X-Apihub-Channel") == str(b["id"]), st)
+        check("主渠道重试失败 1 次后仍在候选", ch["A-限流"]["status"] == "active" and ch["A-限流"]["consecutive_fails"] == 1,
+              (ch["A-限流"]["status"], ch["A-限流"]["consecutive_fails"]))
+
+        relay({"model": MODEL, "messages": [{"role": "user", "content": "hi"}]}, key)
+        ch = by_name()
+        check("再失败 2 次重新降级", ch["A-限流"]["status"] == "auto_down", ch["A-限流"]["status"])
+
+        c = channel({"name": "C-无余额", "base_url": "http://127.0.0.1:9103", "api_key": "k3",
+                     "model": "model-c", "priority": 5})
+        st, _, hdr = relay({"model": MODEL, "messages": [{"role": "user", "content": "hi"}]}, key)
+        ch = by_name()
+        check("余额不足立即转人工", ch["C-无余额"]["status"] == "manual_down", ch["C-无余额"]["status"])
+        check("同一次请求由 B 兜底", st == 200 and hdr.get("X-Apihub-Channel") == str(b["id"]), st)
+
+        deadline = time.time() + 6
+        while time.time() < deadline and not mails():
+            time.sleep(0.3)
+        box = mails()
+        check("余额不足发送邮件", len(box) == 1, len(box))
+        check("邮件内容含渠道与原因", bool(box) and "C-无余额" in box[0] and "余额不足" in box[0],
+              box[0][:120] if box else "")
+
+        beforec = ch["C-无余额"]["attempts"]
+        relay({"model": MODEL, "messages": [{"role": "user", "content": "hi"}]}, key)
+        ch = by_name()
+        check("人工恢复前 C 一直被跳过", ch["C-无余额"]["attempts"] == beforec, ch["C-无余额"]["attempts"])
+
+        api("POST", f'/api/channels/{c["id"]}/recover', {})
+        ch = by_name()
+        check("点击恢复后 C 回到正常", ch["C-无余额"]["status"] == "active", ch["C-无余额"]["status"])
+        api("POST", f'/api/channels/{c["id"]}/disable', {})
+
+        settings(mode="manual", manual_channel_id=b["id"])
+        st, _, hdr = relay({"model": MODEL, "messages": [{"role": "user", "content": "hi"}]}, key)
+        check("手动模式固定走所选渠道", st == 200 and hdr.get("X-Apihub-Channel") == str(b["id"]), st)
+
+        dch = channel({"name": "D-手动坏渠道", "base_url": "http://127.0.0.1:9101", "api_key": "k4",
+                       "model": "model-d", "priority": 1})
+        settings(mode="manual", manual_channel_id=dch["id"])
+        st, body, hdr = relay({"model": MODEL, "messages": [{"role": "user", "content": "hi"}]}, key)
+        check("手动模式报错不回退", st == 429, (st, body[:120]))
+        ch = by_name()
+        check("手动模式不改渠道健康状态", ch["D-手动坏渠道"]["status"] == "active",
+              ch["D-手动坏渠道"]["status"])
+        st, logs = api("GET", f'/api/logs?channel_id={dch["id"]}&page_size=10')
+        check("手动模式只产生一次尝试", logs.get("total") == 1, logs.get("total"))
+        api("POST", f'/api/channels/{dch["id"]}/disable', {})
+
+        settings(mode="auto")
+        st, _, hdr = relay({"model": MODEL, "messages": [{"role": "user", "content": "hi"}], "stream": True}, key)
+        text = _.decode("utf-8", "replace")
+        check("流式请求透传", st == 200 and "[DONE]" in text, f"{st} {text[:120]!r}")
+
+        e = channel({"name": "E-连不上", "base_url": "http://127.0.0.1:9105", "api_key": "k5",
+                     "model": "model-e", "priority": 3})
+        st, _, hdr = relay({"model": MODEL, "messages": [{"role": "user", "content": "hi"}]}, key)
+        ch = by_name()
+        check("连接失败计入连续失败", ch["E-连不上"]["consecutive_fails"] == 1, ch["E-连不上"]["status"])
+        api("POST", f'/api/channels/{e["id"]}/disable', {})
+
+        g = channel({"name": "G-坏Key", "base_url": "http://127.0.0.1:9104", "api_key": "k6",
+                     "model": "model-g", "priority": 2})
+        relay({"model": MODEL, "messages": [{"role": "user", "content": "hi"}]}, key)
+        ch = by_name()
+        check("Key 失效立即转人工", ch["G-坏Key"]["status"] == "manual_down", ch["G-坏Key"]["status"])
+        check("坏 Key 不触发邮件", len(mails()) == 1, len(mails()))
+
+        m1 = channel({"name": "M1-排序", "base_url": "http://127.0.0.1:9102", "api_key": "k7",
+                      "model": "model-m", "priority": 900})
+        m2 = channel({"name": "M2-排序", "base_url": "http://127.0.0.1:9102", "api_key": "k8",
+                      "model": "model-m", "priority": 901})
+        st, _ = api("POST", f'/api/channels/{m2["id"]}/move', {"direction": "up"})
+        order = [c["name"] for c in channels()]
+        check("箭头可上调优先级", st == 200 and order.index("M2-排序") < order.index("M1-排序"), order)
+        check("优先级连续重排", [c["priority"] for c in channels()] == list(range(1, len(order) + 1)),
+              [c["priority"] for c in channels()])
+
+        st, body, _ = relay({"model": MODEL, "messages": []}, "sk-wrong-key")
+        check("错误密钥被拒绝", st == 401, st)
 
         st, d = api("GET", f'/api/logs?channel_id={a["id"]}&page_size=100')
-        check("日志可按渠道筛选", st == 200 and d["total"] == 2 and all(l["channel_id"] == a["id"] for l in d["logs"]),
+        check("日志可按渠道筛选", st == 200 and d["total"] >= 4 and all(l["channel_id"] == a["id"] for l in d["logs"]),
               d.get("total"))
         check("被切换的尝试标记为非最终", all(l["final"] is False for l in d["logs"]))
 
         now = int(time.time())
-        st, d = api("GET", f'/api/logs?from={now - 3600}&to={now + 60}&final=1')
-        check("日志可按时间筛选（近 1 小时）", d.get("total", 0) >= 6, d.get("total"))
-        st, d = api("GET", f'/api/logs?to={now - 7200}')
-        check("日志时间筛选之外为空", d.get("total") == 0, d.get("total"))
-
-        st, d = api("GET", f'/api/logs?status=fail&page_size=100')
+        st, d = api("GET", f"/api/logs?from={now - 3600}&to={now + 60}&final=1")
+        check("日志可按时间筛选", d.get("total", 0) >= 8, d.get("total"))
+        st, d = api("GET", f"/api/logs?to={now - 7200}")
+        check("时间范围外为空", d.get("total") == 0, d.get("total"))
+        st, d = api("GET", "/api/logs?status=fail&page_size=100")
         check("日志可按结果筛选", d.get("total", 0) >= 3, d.get("total"))
 
         st, d = api("GET", f'/api/channels/{b["id"]}?range=24h')
         stat = d.get("stat", {})
-        check("渠道详情含成功率数据", st == 200 and stat.get("attempts", 0) >= 3 and stat.get("successes", 0) >= 3,
-              stat)
-        check("渠道详情含 Token 统计", stat.get("total_tokens", 0) > 0, stat.get("total_tokens"))
-        check("渠道详情含趋势序列", len(d.get("series", [])) > 2, len(d.get("series", [])))
+        check("渠道详情含成功率", stat.get("attempts", 0) >= 3 and stat.get("successes", 0) >= 3, stat)
+        check("渠道详情含 Token", stat.get("total_tokens", 0) > 0, stat.get("total_tokens"))
+        check("渠道详情含趋势", len(d.get("series", [])) > 2, len(d.get("series", [])))
 
         st, d = api("GET", "/api/overview?range=24h")
-        check("概览统计有请求", d.get("totals", {}).get("requests", 0) >= 6, d.get("totals"))
+        check("概览统计有请求", d.get("totals", {}).get("requests", 0) >= 8, d.get("totals"))
+        check("概览返回运行模式", d.get("mode") == "auto", d.get("mode"))
 
         st, body = raw("GET", "/api/logs.csv?range=24h")
         check("日志可导出 CSV", st == 200 and "请求ID".encode() in body, st)
-
         st, body = raw("GET", "/static/app.css")
         check("静态资源可访问", st == 200 and b"--accent" in body, st)
-
-        st, body = raw("GET", "/api/channels", opener_=urllib.request.build_opener(NoRedirect()))
+        st, _ = raw("GET", "/api/channels", opener_=urllib.request.build_opener(NoRedirect()))
         check("未登录接口返回 401", st == 401, st)
     finally:
-        for p in (gw, mock):
+        for p in (gw, mock, smtp):
             if p.poll() is None:
                 p.send_signal(signal.SIGTERM)
         time.sleep(0.6)
-        for p in (gw, mock):
+        for p in (gw, mock, smtp):
             if p.poll() is None:
                 p.kill()
-        for name, p in (("gateway", gw), ("mock", mock)):
+        for name, p in (("gateway", gw), ("mock", mock), ("smtp", smtp)):
             out = p.stdout.read() if p.stdout else ""
             if out.strip():
-                print(f"--- {name} output ---\n{out[-3000:]}")
+                print(f"--- {name} output ---\n{out[-2000:]}")
 
     print(f"\n{checks - len(failures)}/{checks} checks passed")
     if failures:

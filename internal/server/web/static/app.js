@@ -5,6 +5,7 @@
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const page = document.body.dataset.page;
+  let PUBLIC_MODEL = '';
 
   // ---------- helpers ----------
   function esc(s) {
@@ -273,6 +274,51 @@
         $('#chartHint').textContent = '请求数 · 成功数（虚线）';
         $('#updatedAt').textContent = '更新于 ' + time(Math.floor(Date.now() / 1000));
 
+        const mode = d.mode === 'manual' ? 'manual' : 'auto';
+        const opts = (d.channels || []).map((c) =>
+          `<option value="${c.id}" ${String(c.id) === String(d.manual_channel_id) ? 'selected' : ''}>${esc(c.name)}</option>`
+        ).join('');
+        $('#modeCard').innerHTML = `<div class="row" style="gap:20px;flex-wrap:wrap;align-items:flex-end">
+          <div>
+            <div class="dim" style="font-size:12px;margin-bottom:6px">运行模式</div>
+            <div class="seg" id="modeSeg">
+              <button data-mode="auto" class="${mode === 'auto' ? 'on' : ''}">自动切换</button>
+              <button data-mode="manual" class="${mode === 'manual' ? 'on' : ''}">手动指定</button>
+            </div>
+          </div>
+          <div id="manualWrap" style="display:${mode === 'manual' ? 'block' : 'none'}">
+            <div class="dim" style="font-size:12px;margin-bottom:6px">固定使用的渠道</div>
+            <select id="manualSel" style="min-width:200px">${opts || '<option value="0">（暂无渠道）</option>'}</select>
+          </div>
+          <div class="grow"></div>
+          <div class="dim" style="font-size:12px;max-width:430px;line-height:1.7">
+            ${mode === 'manual'
+              ? '只走所选渠道，报错直接返回，不会切换。'
+              : '按优先级调用；可自愈错误连续 2 次自动降级，静默 15 分钟后重试主渠道。'}
+            ${d.public_model ? `　对外模型 <span class="mono">${esc(d.public_model)}</span>` : ''}
+          </div>
+        </div>`;
+        $$('#modeSeg button').forEach((b) => {
+          b.onclick = async () => {
+            if (b.classList.contains('on')) return;
+            try {
+              await api('/api/settings', { method: 'PUT', body: { mode: b.dataset.mode } });
+              toast(b.dataset.mode === 'manual' ? '已切换为手动模式' : '已切换为自动模式', 'ok');
+              load();
+            } catch (e) { toast(e.message, 'bad'); }
+          };
+        });
+        const sel = $('#manualSel');
+        if (sel) {
+          sel.onchange = async () => {
+            try {
+              await api('/api/settings', { method: 'PUT', body: { mode: 'manual', manual_channel_id: +sel.value } });
+              toast('已指定渠道', 'ok');
+              load();
+            } catch (e) { toast(e.message, 'bad'); }
+          };
+        }
+
         const rows = (d.channels || []).map((c) => `<tr>
           <td>${statusBadge(c)}</td>
           <td><a class="link" href="/channels/${c.id}">${esc(c.name)}</a></td>
@@ -343,11 +389,9 @@
       <label class="field full">API Key <span class="req">*</span>
         <input type="password" id="f_key" value="" autocomplete="new-password" placeholder="${ch.id ? '留空表示不修改' : 'sk-...'}">
       </label>
-      <label class="field">模型名（客户端调用） <span class="req">*</span>
-        <input type="text" id="f_model" value="${esc(ch.model || '')}" placeholder="gpt-4o-mini">
-      </label>
-      <label class="field">上游模型 ID
-        <input type="text" id="f_upstream" value="${esc(ch.upstream_model || '')}" placeholder="留空则与模型名相同">
+      <label class="field full">上游模型 ID <span class="req">*</span>
+        <input type="text" id="f_model" value="${esc(ch.upstream_model || ch.model || '')}" placeholder="供应商那边的模型名，例如 deepseek-chat">
+        <span class="form-help">客户端统一调用「<span id="publicModelHint">${esc(PUBLIC_MODEL || '未设置')}</span>」，转发时替换为该渠道的模型名。</span>
       </label>
       <label class="field">优先级
         <input type="number" id="f_priority" value="${ch.priority || 100}" min="1">
@@ -369,7 +413,6 @@
       base_url: $('#f_url').value.trim(),
       api_key: $('#f_key').value.trim(),
       model: $('#f_model').value.trim(),
-      upstream_model: $('#f_upstream').value.trim(),
       priority: parseInt($('#f_priority').value, 10) || 100,
       weight: parseInt($('#f_weight').value, 10) || 1,
       note: $('#f_note').value.trim()
@@ -381,10 +424,16 @@
     const render = () => {
       const q = ($('#q').value || '').trim().toLowerCase();
       const list = q ? all.filter((c) => (c.name + ' ' + c.model + ' ' + (c.upstream_model || '')).toLowerCase().includes(q)) : all;
-      const rows = list.map((c) => `<tr>
+      const rows = list.map((c) => {
+        const idx = all.findIndex((x) => x.id === c.id);
+        const sort = `<td class="sort">
+          <button class="sortbtn" data-act="up" data-id="${c.id}" ${idx <= 0 ? 'disabled' : ''} title="上移，提高优先级">▲</button>
+          <button class="sortbtn" data-act="down" data-id="${c.id}" ${idx === all.length - 1 ? 'disabled' : ''} title="下移，降低优先级">▼</button>
+        </td>`;
+        return `<tr>${sort}
         <td>${statusBadge(c)}</td>
         <td><a class="link" href="/channels/${c.id}">${esc(c.name)}</a>${c.note ? `<div class="dim" style="font-size:11.5px">${esc(c.note)}</div>` : ''}</td>
-        <td class="mono">${esc(c.model)}${c.upstream_model && c.upstream_model !== c.model ? `<span class="dim"> → ${esc(c.upstream_model)}</span>` : ''}</td>
+        <td class="mono">${esc(c.upstream_model || c.model)}</td>
         <td class="num">${c.priority}</td>
         <td class="num">${nfmt(c.attempts)}</td>
         <td class="num">${pct(c.successes, c.attempts)}</td>
@@ -397,9 +446,10 @@
           <button class="btn sm" data-act="test" data-id="${c.id}">测试</button>
           <button class="btn sm" data-act="edit" data-id="${c.id}">编辑</button>
         </td>
-      </tr>`);
+      </tr>`;
+      });
       $('#channelTable').innerHTML = tableHTML([
-        { label: '状态' }, { label: '渠道' }, { label: '模型' }, { label: '优先级', cls: 'num' },
+        { label: '排序' }, { label: '状态' }, { label: '渠道' }, { label: '上游模型' }, { label: '优先级', cls: 'num' },
         { label: '请求', cls: 'num' }, { label: '成功率', cls: 'num' }, { label: 'Token', cls: 'num' },
         { label: '连续失败', cls: 'num' }, { label: '操作', cls: 'num' }
       ], rows, '点击右上角「添加渠道」接入第一个上游');
@@ -431,6 +481,7 @@
     };
 
     $('#addBtn').onclick = () => edit(null);
+    api('/api/meta').then((m) => { PUBLIC_MODEL = m.public_model || ''; }).catch(() => {});
     $('#q').addEventListener('input', render);
     $('#channelTable').addEventListener('click', async (ev) => {
       const btn = ev.target.closest('button[data-act]');
@@ -440,6 +491,11 @@
       const act = btn.dataset.act;
       try {
         if (act === 'edit') return edit(ch);
+        if (act === 'up' || act === 'down') {
+          await api('/api/channels/' + id + '/move', { method: 'POST', body: { direction: act } });
+          load();
+          return;
+        }
         if (act === 'recover') {
           await api('/api/channels/' + id + '/recover', { method: 'POST', body: {} });
           toast('渠道已恢复', 'ok');
@@ -485,7 +541,7 @@
             <a class="btn sm ghost" href="/channels">← 返回</a>
             <h2 style="margin:0 0 0 4px;font-size:19px">${esc(c.name)}</h2>
             ${statusBadge(c)}
-            <span class="pill">${esc(c.model)}</span>
+            <span class="pill">上游模型 ${esc(c.upstream_model || c.model)}</span>
             <span class="pill">优先级 ${c.priority}</span>
             <span class="pill">权重 ${c.weight}</span>
             <div class="grow" style="flex:1"></div>
@@ -532,8 +588,7 @@
           <div class="k">Base URL</div><div class="v">${esc(c.base_url)}</div>
           <div class="k">API Key</div><div class="v"><span id="keyMask">••••••••••••</span>
             <button class="btn sm ghost" id="btnKey" style="margin-left:6px;height:22px">显示</button></div>
-          <div class="k">模型</div><div class="v">${esc(c.model)}</div>
-          <div class="k">上游模型</div><div class="v">${esc(c.upstream_model || c.model)}</div>
+          <div class="k">上游模型 ID</div><div class="v">${esc(c.upstream_model || c.model)}</div>
           <div class="k">优先级 / 权重</div><div class="v">${c.priority} / ${c.weight}</div>
           <div class="k">备注</div><div class="v" style="font-family:inherit">${esc(c.note || '—')}</div>
           <div class="k">创建时间</div><div class="v">${time(c.created_at, true)}</div>
@@ -666,12 +721,22 @@
     const loadSettings = async () => {
       const s = await api('/api/settings');
       $('#siteName').value = s.site_name || '';
+      $('#publicModel').value = s.public_model || '';
       $('#failThreshold').value = s.fail_threshold;
-      $('#cooldown').value = s.cooldown_seconds;
+      $('#recoverIdle').value = Math.max(1, Math.round((s.recover_idle_seconds || 900) / 60));
       $('#maxAttempts').value = s.max_attempts;
       $('#retention').value = s.log_retention_days;
       $('#reqTimeout').value = s.request_timeout_seconds;
       $('#streamTimeout').value = s.stream_timeout_seconds;
+      $('#smtpHost').value = s.smtp_host || '';
+      $('#smtpPort').value = s.smtp_port || 587;
+      $('#smtpUser').value = s.smtp_username || '';
+      $('#smtpFrom').value = s.smtp_from || '';
+      $('#smtpTo').value = s.smtp_to || '';
+      $('#smtpTls').value = s.smtp_tls ? '1' : '0';
+      $('#alertEnabled').value = s.alert_enabled ? '1' : '0';
+      $('#smtpPass').value = '';
+      $('#smtpPass').placeholder = s.smtp_password_set ? '已设置，留空不修改' : '未设置';
     };
 
     const loadKeys = async () => {
@@ -696,13 +761,47 @@
       $('#example').textContent = `curl ${base}/v1/chat/completions -H "Authorization: Bearer <你的密钥>" -H "Content-Type: application/json" -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}'`;
     };
 
-    $('#saveSite').onclick = async () => {
-      try {
-        await api('/api/settings', { method: 'PUT', body: { site_name: $('#siteName').value, fail_threshold: +$('#failThreshold').value, cooldown_seconds: +$('#cooldown').value, max_attempts: +$('#maxAttempts').value, log_retention_days: +$('#retention').value, request_timeout_seconds: +$('#reqTimeout').value, stream_timeout_seconds: +$('#streamTimeout').value } });
-        toast('已保存', 'ok');
-      } catch (e) { toast(e.message, 'bad'); }
+    const collectSettings = () => ({
+      site_name: $('#siteName').value,
+      public_model: $('#publicModel').value.trim(),
+      fail_threshold: +$('#failThreshold').value,
+      recover_idle_seconds: Math.round((+$('#recoverIdle').value || 15) * 60),
+      max_attempts: +$('#maxAttempts').value,
+      log_retention_days: +$('#retention').value,
+      request_timeout_seconds: +$('#reqTimeout').value,
+      stream_timeout_seconds: +$('#streamTimeout').value,
+      smtp_host: $('#smtpHost').value.trim(),
+      smtp_port: +$('#smtpPort').value,
+      smtp_username: $('#smtpUser').value.trim(),
+      smtp_password: $('#smtpPass').value,
+      smtp_from: $('#smtpFrom').value.trim(),
+      smtp_to: $('#smtpTo').value.trim(),
+      smtp_tls: $('#smtpTls').value === '1',
+      alert_enabled: $('#alertEnabled').value === '1'
+    });
+
+    const saveAll = async () => {
+      await api('/api/settings', { method: 'PUT', body: collectSettings() });
+      toast('已保存', 'ok');
     };
+
+    $('#saveSite').onclick = () => { saveAll().catch((e) => toast(e.message, 'bad')); };
     $('#saveFailover').onclick = $('#saveSite').onclick;
+    $('#saveMail').onclick = $('#saveSite').onclick;
+
+    $('#testMail').onclick = async () => {
+      const btn = $('#testMail');
+      btn.disabled = true;
+      try {
+        await api('/api/settings', { method: 'PUT', body: collectSettings() });
+        const r = await api('/api/settings/test-mail', { method: 'POST', body: {} });
+        toast(r.ok ? '测试邮件已发送，请查收' : ('发送失败：' + (r.error || '未知错误')), r.ok ? 'ok' : 'bad');
+      } catch (e) {
+        toast(e.message, 'bad');
+      } finally {
+        btn.disabled = false;
+      }
+    };
 
     $('#createKey').onclick = async () => {
       try {

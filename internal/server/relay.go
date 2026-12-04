@@ -65,19 +65,50 @@ func (s *Server) relayHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	candidates, err := s.db.CandidatesForModel(peek.Model)
+	publicModel := s.db.GetSetting("public_model", "")
+	if publicModel != "" && peek.Model != publicModel {
+		openAIError(w, http.StatusNotFound, "model_not_found", "this gateway serves only: "+publicModel)
+		return
+	}
+
+	// Track idleness before counting this request, so a long quiet period is
+	// what releases auto-demoted channels (not a fixed timer).
+	now := time.Now().Unix()
+	prev := s.lastReq.Swap(now)
+	manualMode := s.db.GetSetting("mode", "auto") == "manual"
+	idleWindow := s.db.GetSettingInt("recover_idle_seconds", 900)
+	if !manualMode {
+		idle := now
+		if prev > 0 {
+			idle = now - prev
+		}
+		if int(idle) >= idleWindow {
+			if n, err := s.db.RecoverIdle(now); err == nil && n > 0 {
+				s.logf("idle recovery: %d channel(s) back to active", n)
+			}
+		}
+	}
+
+	candidates, err := s.pickChannels(manualMode)
 	if err != nil {
 		openAIError(w, http.StatusInternalServerError, "server_error", "failed to load channels")
 		return
 	}
 	if len(candidates) == 0 {
-		openAIError(w, http.StatusServiceUnavailable, "no_channel", "no available channel for model "+peek.Model)
+		msg := "no available channel for model " + peek.Model
+		if manualMode {
+			msg = "manual mode: the selected channel is missing or deleted"
+		}
+		openAIError(w, http.StatusServiceUnavailable, "no_channel", msg)
 		return
 	}
 
 	threshold := s.db.GetSettingInt("fail_threshold", 2)
-	cooldown := s.db.GetSettingInt("cooldown_seconds", 60)
+	cooldown := idleWindow
 	maxAttempts := s.db.GetSettingInt("max_attempts", 5)
+	if manualMode || maxAttempts < 1 {
+		maxAttempts = 1
+	}
 	if maxAttempts > len(candidates) {
 		maxAttempts = len(candidates)
 	}
@@ -126,10 +157,10 @@ func (s *Server) relayHandler(w http.ResponseWriter, r *http.Request) {
 				entry.OK = false
 				entry.Err = "stream interrupted: " + trimErr(serr)
 				_ = s.db.UpdateLogFailure(entry.ID, http.StatusBadGateway, entry.Err)
-				if r.Context().Err() == nil {
+				if r.Context().Err() == nil && !manualMode {
 					_, _ = s.db.RecordFailure(ch.ID, entry.Err, threshold, cooldown, false)
 				}
-			} else {
+			} else if !manualMode {
 				_ = s.db.RecordSuccess(ch.ID)
 			}
 			break
@@ -151,15 +182,22 @@ func (s *Server) relayHandler(w http.ResponseWriter, r *http.Request) {
 		case kindManual:
 			_ = s.db.InsertLog(entry)
 			lastLogID = entry.ID
-			_, _ = s.db.RecordFailure(ch.ID, errText, threshold, cooldown, true)
-			s.logf("channel %d (%s) requires manual recovery: %s", ch.ID, ch.Name, errText)
+			if res.quota {
+				s.alertQuota(ch, entry.StatusCode, errText)
+			}
+			if !manualMode {
+				_, _ = s.db.RecordFailure(ch.ID, errText, threshold, cooldown, true)
+				s.logf("channel %d (%s) requires manual recovery: %s", ch.ID, ch.Name, errText)
+			}
 
 		default: // recoverable
 			_ = s.db.InsertLog(entry)
 			lastLogID = entry.ID
-			updated, ferr := s.db.RecordFailure(ch.ID, errText, threshold, cooldown, false)
-			if ferr == nil && updated != nil && updated.Status != store.StatusActive {
-				s.logf("channel %d (%s) switched off after %d consecutive failures", ch.ID, ch.Name, updated.ConsecutiveFails)
+			if !manualMode {
+				updated, ferr := s.db.RecordFailure(ch.ID, errText, threshold, cooldown, false)
+				if ferr == nil && updated != nil && updated.Status != store.StatusActive {
+					s.logf("channel %d (%s) demoted after %d consecutive failures", ch.ID, ch.Name, updated.ConsecutiveFails)
+				}
 			}
 		}
 
@@ -199,7 +237,13 @@ func (s *Server) relayHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveModels(w http.ResponseWriter) {
-	models, _ := s.db.AvailableModels()
+	public := s.db.GetSetting("public_model", "")
+	var models []string
+	if public != "" {
+		models = []string{public}
+	} else {
+		models, _ = s.db.AvailableModels()
+	}
 	type m struct {
 		ID      string `json:"id"`
 		Object  string `json:"object"`
@@ -218,6 +262,7 @@ func (s *Server) serveModels(w http.ResponseWriter) {
 type callResult struct {
 	status  int
 	kind    string // ok | recoverable | manual | client
+	quota   bool   // manual failure caused by exhausted balance
 	ok      bool
 	ctype   string
 	headers http.Header
@@ -248,34 +293,50 @@ var recoverableMarkers = []string{
 	"connection reset", "eof", "502", "503", "504", "请求过于频繁", "超时", "稍后重试",
 }
 
-func classify(status int, body []byte) string {
+var quotaMarkers = []string{
+	"insufficient_quota", "insufficient quota", "insufficient_balance", "insufficient balance",
+	"insufficient_user_quota", "余额不足", "余额已用尽", "额度不足", "quota_exceeded",
+	"exceeded your current quota", "billing_hard_limit_reached", "billing_not_active",
+	"payment required", "account balance",
+}
+
+func matches(text string, markers []string) bool {
+	for _, m := range markers {
+		if strings.Contains(text, strings.ToLower(m)) {
+			return true
+		}
+	}
+	return false
+}
+
+// classify maps an upstream result to ok / recoverable / manual / client and
+// reports whether a manual failure is caused by exhausted balance, so the
+// caller can send an alert.
+func classify(status int, body []byte) (string, bool) {
 	if status >= 200 && status < 300 {
-		return kindOK
+		return kindOK, false
 	}
 	text := strings.ToLower(string(body))
-	for _, m := range manualMarkers {
-		if strings.Contains(text, strings.ToLower(m)) {
-			return kindManual
-		}
+	quota := matches(text, quotaMarkers)
+	if matches(text, manualMarkers) {
+		return kindManual, quota
 	}
 	switch status {
 	case 401, 402, 403, 404:
-		return kindManual
+		return kindManual, status == 402 || quota
 	case 408, 409, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 529:
-		return kindRecoverable
+		return kindRecoverable, false
 	}
 	if status >= 500 {
-		return kindRecoverable
+		return kindRecoverable, false
 	}
-	for _, m := range recoverableMarkers {
-		if strings.Contains(text, strings.ToLower(m)) {
-			return kindRecoverable
-		}
+	if matches(text, recoverableMarkers) {
+		return kindRecoverable, false
 	}
 	if status >= 400 {
-		return kindClient
+		return kindClient, false
 	}
-	return kindRecoverable
+	return kindRecoverable, false
 }
 
 // callChannel performs one upstream call. For streaming requests it returns
@@ -367,16 +428,12 @@ func (s *Server) callChannel(r *http.Request, ch *store.Channel, body []byte, re
 			pre, isErr, msg := peekSSE(br)
 			if isErr {
 				_ = resp.Body.Close()
-				kind := kindRecoverable
+				kind, quota := classify(http.StatusBadGateway, []byte(msg))
 				status := 502
-				low := strings.ToLower(msg)
-				for _, m := range manualMarkers {
-					if strings.Contains(low, strings.ToLower(m)) {
-						kind, status = kindManual, 402
-						break
-					}
+				if kind == kindManual {
+					status = 402
 				}
-				return &callResult{status: status, kind: kind}, []byte(msg), msg
+				return &callResult{status: status, kind: kind, quota: quota}, []byte(msg), msg
 			}
 			res.kind, res.ok = kindOK, true
 			streaming = true
@@ -393,16 +450,12 @@ func (s *Server) callChannel(r *http.Request, ch *store.Channel, body []byte, re
 		}
 		// Some relays answer 200 with an error payload; treat that as a failure.
 		if _, msg, isErr := detectEmbeddedError(data); isErr {
-			kind := kindRecoverable
+			kind, quota := classify(http.StatusBadGateway, []byte(msg))
 			status := 502
-			low := strings.ToLower(msg)
-			for _, m := range manualMarkers {
-				if strings.Contains(low, strings.ToLower(m)) {
-					kind, status = kindManual, 402
-					break
-				}
+			if kind == kindManual {
+				status = 402
 			}
-			return &callResult{status: status, kind: kind}, data, msg
+			return &callResult{status: status, kind: kind, quota: quota}, data, msg
 		}
 		parseUsageJSON(data, meta)
 		res.kind, res.ok, res.data = kindOK, true, data
@@ -411,8 +464,8 @@ func (s *Server) callChannel(r *http.Request, ch *store.Channel, body []byte, re
 
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	_ = resp.Body.Close()
-	kind := classify(resp.StatusCode, data)
-	res.kind = kind
+	kind, quota := classify(resp.StatusCode, data)
+	res.kind, res.quota = kind, quota
 	if len(data) > 0 && !isSSE {
 		if msg := extractError(data); msg != "" {
 			res.errMsg = msg

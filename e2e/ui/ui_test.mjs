@@ -120,6 +120,13 @@ try {
     check('概览：4 张统计卡 + 渠道表 + 最近调用', ok,
       `cards=${w.document.querySelectorAll('#cards .card').length} rows=${w.document.querySelectorAll('#channelTable tbody tr').length}`);
     check('概览：趋势图已绘制', !!w.document.querySelector('#chart svg path.line'));
+    check('概览：运行模式切换存在', w.document.querySelectorAll('#modeSeg button').length === 2);
+    const manualBtn = w.document.querySelector('#modeSeg button[data-mode="manual"]');
+    if (manualBtn) manualBtn.click();
+    await sleep(700);
+    const modeNow = (await api('GET', '/api/settings')).data.mode;
+    check('概览：可切换为手动模式', modeNow === 'manual', modeNow);
+    await api('PUT', '/api/settings', { mode: 'auto' });
     check('概览：无 JS 运行错误', errors.length === 0, errors[0] || '');
     w.close();
   }
@@ -130,6 +137,9 @@ try {
     const ok = await waitFor(() => w.document.querySelectorAll('#channelTable tbody tr').length === 4);
     check('渠道列表渲染 4 行', ok, w.document.querySelectorAll('#channelTable tbody tr').length);
     check('渠道状态徽标包含手动恢复', w.document.body.innerHTML.includes('需手动恢复'));
+    check('渠道列表含排序箭头', w.document.querySelectorAll('#channelTable button[data-act="up"]').length === 4
+      && w.document.querySelectorAll('#channelTable button[data-act="down"]').length === 4);
+    check('首行上移按钮禁用', w.document.querySelector('#channelTable tbody tr button[data-act="up"]').disabled === true);
     check('渠道页：无 JS 运行错误', errors.length === 0, errors[0] || '');
     w.close();
   }
@@ -165,6 +175,8 @@ try {
       && w.document.querySelector('#baseUrl').textContent.includes('/v1'));
     check('设置页：密钥表格 + 调用地址', ok);
     check('设置页：故障转移参数已填充', (w.document.querySelector('#failThreshold').value || '') !== '');
+    check('设置页：对外模型与 SMTP 字段存在', !!w.document.querySelector('#publicModel')
+      && !!w.document.querySelector('#smtpHost') && !!w.document.querySelector('#testMail'));
     check('设置页：无 JS 运行错误', errors.length === 0, errors[0] || '');
     w.close();
   }

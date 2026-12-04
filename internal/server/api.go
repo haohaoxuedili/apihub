@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"apihub/internal/mail"
 	"apihub/internal/store"
 )
 
@@ -64,12 +66,15 @@ func (s *Server) apiOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"range":    spec,
-		"totals":   totals,
-		"series":   emptySeries(spec, series),
-		"channels": channels,
-		"errors":   errorsTop,
-		"recent":   logs,
+		"range":             spec,
+		"totals":            totals,
+		"series":            emptySeries(spec, series),
+		"channels":          channels,
+		"errors":            errorsTop,
+		"recent":            logs,
+		"mode":              s.db.GetSetting("mode", "auto"),
+		"public_model":      s.db.GetSetting("public_model", ""),
+		"manual_channel_id": s.db.GetSettingInt("manual_channel_id", 0),
 	})
 }
 
@@ -139,9 +144,16 @@ func (p *channelPayload) normalize() error {
 	if p.APIKey == "" {
 		return fmt.Errorf("API Key 不能为空")
 	}
-	if p.Model == "" {
-		return fmt.Errorf("模型名不能为空")
+	// One gateway-wide model id is exposed to clients; each channel only needs
+	// the provider's own model name.
+	effective := p.UpstreamModel
+	if effective == "" {
+		effective = p.Model
 	}
+	if effective == "" {
+		return fmt.Errorf("上游模型 ID 不能为空")
+	}
+	p.Model, p.UpstreamModel = effective, effective
 	if p.Priority <= 0 {
 		p.Priority = 100
 	}
@@ -230,6 +242,36 @@ func (s *Server) apiChannelDisable(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.db.SetChannelStatus(id, store.StatusManualDown); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) apiChannelMove(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	var req struct {
+		Direction string `json:"direction"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
+		return
+	}
+	dir := 0
+	switch req.Direction {
+	case "up":
+		dir = -1
+	case "down":
+		dir = 1
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "direction 只能是 up 或 down"})
+		return
+	}
+	if err := s.db.MoveChannel(id, dir); err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, store.ErrNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -395,62 +437,163 @@ func (s *Server) apiMeta(w http.ResponseWriter, r *http.Request) {
 		keyNames = append(keyNames, k.Name)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"models":    models,
-		"channels":  refs,
-		"keys":      keyNames,
-		"site_name": s.db.GetSetting("site_name", "API 聚合台"),
+		"models":       models,
+		"channels":     refs,
+		"keys":         keyNames,
+		"site_name":    s.db.GetSetting("site_name", "API 聚合台"),
+		"public_model": s.db.GetSetting("public_model", ""),
 	})
 }
 
 func (s *Server) apiGetSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"site_name":               s.db.GetSetting("site_name", "API 聚合台"),
+		"public_model":            s.db.GetSetting("public_model", ""),
+		"mode":                    s.db.GetSetting("mode", "auto"),
+		"manual_channel_id":       s.db.GetSettingInt("manual_channel_id", 0),
 		"fail_threshold":          s.db.GetSettingInt("fail_threshold", 2),
-		"cooldown_seconds":        s.db.GetSettingInt("cooldown_seconds", 60),
+		"recover_idle_seconds":    s.db.GetSettingInt("recover_idle_seconds", 900),
 		"max_attempts":            s.db.GetSettingInt("max_attempts", 5),
 		"request_timeout_seconds": s.db.GetSettingInt("request_timeout_seconds", 300),
 		"stream_timeout_seconds":  s.db.GetSettingInt("stream_timeout_seconds", 600),
 		"log_retention_days":      s.db.GetSettingInt("log_retention_days", 30),
+		"alert_enabled":           s.db.GetSetting("alert_enabled", "1") == "1",
+		"alert_cooldown_seconds":  s.db.GetSettingInt("alert_cooldown_seconds", 3600),
+		"smtp_host":               s.db.GetSetting("smtp_host", ""),
+		"smtp_port":               s.db.GetSettingInt("smtp_port", 587),
+		"smtp_username":           s.db.GetSetting("smtp_username", ""),
+		"smtp_password_set":       s.db.GetSetting("smtp_password", "") != "",
+		"smtp_from":               s.db.GetSetting("smtp_from", ""),
+		"smtp_to":                 s.db.GetSetting("smtp_to", ""),
+		"smtp_tls":                s.db.GetSetting("smtp_tls", "0") == "1",
 		"version":                 Version,
 	})
 }
 
+// settingsPayload uses pointers so a partial update (for example switching the
+// mode from the dashboard) never clears unrelated fields.
+type settingsPayload struct {
+	SiteName           *string `json:"site_name"`
+	PublicModel        *string `json:"public_model"`
+	Mode               *string `json:"mode"`
+	ManualChannelID    *int    `json:"manual_channel_id"`
+	FailThreshold      *int    `json:"fail_threshold"`
+	RecoverIdleSeconds *int    `json:"recover_idle_seconds"`
+	MaxAttempts        *int    `json:"max_attempts"`
+	RequestTimeout     *int    `json:"request_timeout_seconds"`
+	StreamTimeout      *int    `json:"stream_timeout_seconds"`
+	LogRetentionDays   *int    `json:"log_retention_days"`
+	AlertEnabled       *bool   `json:"alert_enabled"`
+	AlertCooldown      *int    `json:"alert_cooldown_seconds"`
+	SMTPHost           *string `json:"smtp_host"`
+	SMTPPort           *int    `json:"smtp_port"`
+	SMTPUsername       *string `json:"smtp_username"`
+	SMTPPassword       *string `json:"smtp_password"`
+	SMTPFrom           *string `json:"smtp_from"`
+	SMTPTo             *string `json:"smtp_to"`
+	SMTPTLS            *bool   `json:"smtp_tls"`
+}
+
 func (s *Server) apiPutSettings(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		SiteName         string `json:"site_name"`
-		FailThreshold    int    `json:"fail_threshold"`
-		CooldownSeconds  int    `json:"cooldown_seconds"`
-		MaxAttempts      int    `json:"max_attempts"`
-		RequestTimeout   int    `json:"request_timeout_seconds"`
-		StreamTimeout    int    `json:"stream_timeout_seconds"`
-		LogRetentionDays int    `json:"log_retention_days"`
-	}
+	var req settingsPayload
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
 	}
-	clamp := func(v, lo, hi, def int) int {
+	set := func(key, value string) { _ = s.db.SetSetting(key, value) }
+	clampInt := func(p *int, key string, lo, hi, def int) {
+		if p == nil {
+			return
+		}
+		v := *p
 		if v <= 0 {
-			return def
+			v = def
 		}
 		if v < lo {
-			return lo
+			v = lo
 		}
 		if v > hi {
-			return hi
+			v = hi
 		}
-		return v
+		set(key, strconv.Itoa(v))
 	}
-	_ = s.db.SetSetting("site_name", strings.TrimSpace(req.SiteName))
-	if strings.TrimSpace(req.SiteName) == "" {
-		_ = s.db.SetSetting("site_name", "API 聚合台")
+	clampBool := func(p *bool, key string) {
+		if p == nil {
+			return
+		}
+		if *p {
+			set(key, "1")
+		} else {
+			set(key, "0")
+		}
 	}
-	_ = s.db.SetSetting("fail_threshold", strconv.Itoa(clamp(req.FailThreshold, 1, 10, 2)))
-	_ = s.db.SetSetting("cooldown_seconds", strconv.Itoa(clamp(req.CooldownSeconds, 5, 3600, 60)))
-	_ = s.db.SetSetting("max_attempts", strconv.Itoa(clamp(req.MaxAttempts, 1, 20, 5)))
-	_ = s.db.SetSetting("request_timeout_seconds", strconv.Itoa(clamp(req.RequestTimeout, 10, 3600, 300)))
-	_ = s.db.SetSetting("stream_timeout_seconds", strconv.Itoa(clamp(req.StreamTimeout, 10, 7200, 600)))
-	_ = s.db.SetSetting("log_retention_days", strconv.Itoa(clamp(req.LogRetentionDays, 1, 3650, 30)))
+
+	if req.SiteName != nil {
+		name := strings.TrimSpace(*req.SiteName)
+		if name == "" {
+			name = "API 聚合台"
+		}
+		set("site_name", name)
+	}
+	if req.PublicModel != nil {
+		set("public_model", strings.TrimSpace(*req.PublicModel))
+	}
+	if req.Mode != nil {
+		m := *req.Mode
+		if m != "manual" {
+			m = "auto"
+		}
+		set("mode", m)
+	}
+	if req.ManualChannelID != nil {
+		id := *req.ManualChannelID
+		if id < 0 {
+			id = 0
+		}
+		set("manual_channel_id", strconv.Itoa(id))
+	}
+	clampInt(req.FailThreshold, "fail_threshold", 1, 10, 2)
+	clampInt(req.RecoverIdleSeconds, "recover_idle_seconds", 1, 86400, 900)
+	clampInt(req.MaxAttempts, "max_attempts", 1, 20, 5)
+	clampInt(req.RequestTimeout, "request_timeout_seconds", 10, 3600, 300)
+	clampInt(req.StreamTimeout, "stream_timeout_seconds", 10, 7200, 600)
+	clampInt(req.LogRetentionDays, "log_retention_days", 1, 3650, 30)
+	clampInt(req.AlertCooldown, "alert_cooldown_seconds", 60, 86400, 3600)
+	clampBool(req.AlertEnabled, "alert_enabled")
+	clampBool(req.SMTPTLS, "smtp_tls")
+	if req.SMTPHost != nil {
+		set("smtp_host", strings.TrimSpace(*req.SMTPHost))
+	}
+	if req.SMTPPort != nil {
+		clampInt(req.SMTPPort, "smtp_port", 1, 65535, 587)
+	}
+	if req.SMTPUsername != nil {
+		set("smtp_username", strings.TrimSpace(*req.SMTPUsername))
+	}
+	if req.SMTPPassword != nil && *req.SMTPPassword != "" {
+		set("smtp_password", *req.SMTPPassword)
+	}
+	if req.SMTPFrom != nil {
+		set("smtp_from", strings.TrimSpace(*req.SMTPFrom))
+	}
+	if req.SMTPTo != nil {
+		set("smtp_to", strings.TrimSpace(*req.SMTPTo))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) apiTestMail(w http.ResponseWriter, r *http.Request) {
+	cfg := s.smtpConfig()
+	if !cfg.Valid() {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请先填写 SMTP 服务器、发件人和收件人"})
+		return
+	}
+	site := s.db.GetSetting("site_name", "API 聚合台")
+	body := "这是一封来自 " + site + " 的测试邮件。\n\n收到它说明渠道余额告警可以正常发送。\n"
+	if err := mail.Send(cfg, "【"+site+"】SMTP 测试邮件", body); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

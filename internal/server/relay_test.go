@@ -4,30 +4,32 @@ import "testing"
 
 func TestClassify(t *testing.T) {
 	cases := []struct {
-		name   string
-		status int
-		body   string
-		want   string
+		name      string
+		status    int
+		body      string
+		want      string
+		wantQuota bool
 	}{
-		{"ok", 200, `{"choices":[]}`, kindOK},
-		{"rate limit", 429, `{"error":{"message":"Rate limit reached"}}`, kindRecoverable},
-		{"server error", 500, `{"error":{"message":"internal"}}`, kindRecoverable},
-		{"bad gateway", 502, ``, kindRecoverable},
-		{"overloaded body on 400", 400, `{"error":{"message":"server overloaded, try again"}}`, kindRecoverable},
-		{"unauthorized", 401, `{"error":{"message":"bad key"}}`, kindManual},
-		{"payment required", 402, `{"error":{"message":"no balance"}}`, kindManual},
-		{"forbidden", 403, `{"error":{"message":"region blocked"}}`, kindManual},
-		{"not found", 404, `{"error":{"message":"no route"}}`, kindManual},
-		{"quota on 400", 400, `{"error":{"message":"insufficient_quota: 余额不足"}}`, kindManual},
-		{"model missing", 400, `{"error":{"message":"The model does not exist"}}`, kindManual},
-		{"bad request", 400, `{"error":{"message":"messages is required"}}`, kindClient},
-		{"unprocessable", 422, `{"error":{"message":"invalid field"}}`, kindClient},
-		{"unknown 5xx", 599, ``, kindRecoverable},
+		{"ok", 200, `{"choices":[]}`, kindOK, false},
+		{"rate limit", 429, `{"error":{"message":"Rate limit reached"}}`, kindRecoverable, false},
+		{"server error", 500, `{"error":{"message":"internal"}}`, kindRecoverable, false},
+		{"bad gateway", 502, ``, kindRecoverable, false},
+		{"overloaded body on 400", 400, `{"error":{"message":"server overloaded, try again"}}`, kindRecoverable, false},
+		{"unauthorized", 401, `{"error":{"message":"bad key"}}`, kindManual, false},
+		{"payment required", 402, `{"error":{"message":"no balance"}}`, kindManual, true},
+		{"forbidden", 403, `{"error":{"message":"region blocked"}}`, kindManual, false},
+		{"not found", 404, `{"error":{"message":"no route"}}`, kindManual, false},
+		{"quota on 400", 400, `{"error":{"message":"insufficient_quota: 余额不足"}}`, kindManual, true},
+		{"model missing", 400, `{"error":{"message":"The model does not exist"}}`, kindManual, false},
+		{"bad request", 400, `{"error":{"message":"messages is required"}}`, kindClient, false},
+		{"unprocessable", 422, `{"error":{"message":"invalid field"}}`, kindClient, false},
+		{"unknown 5xx", 599, ``, kindRecoverable, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := classify(tc.status, []byte(tc.body)); got != tc.want {
-				t.Fatalf("classify(%d, %q) = %q, want %q", tc.status, tc.body, got, tc.want)
+			got, quota := classify(tc.status, []byte(tc.body))
+			if got != tc.want || quota != tc.wantQuota {
+				t.Fatalf("classify(%d, %q) = (%q,%v), want (%q,%v)", tc.status, tc.body, got, quota, tc.want, tc.wantQuota)
 			}
 		})
 	}

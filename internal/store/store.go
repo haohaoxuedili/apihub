@@ -309,14 +309,10 @@ func (d *DB) ListChannels() ([]*Channel, error) {
 	return out, nil
 }
 
-// CandidatesForModel returns channels able to serve model, in priority order.
-// Expired auto_down channels count as active again.
-func (d *DB) CandidatesForModel(model string) ([]*Channel, error) {
-	now := time.Now().Unix()
+// RoutableChannels returns active channels in call order.
+func (d *DB) RoutableChannels() ([]*Channel, error) {
 	rows, err := d.sql.Query(`SELECT `+channelCols+` FROM channels
-		WHERE model = ? AND (status = ? OR (status = ? AND down_until <= ?))
-		ORDER BY priority ASC, weight DESC, id ASC`,
-		model, StatusActive, StatusAutoDown, now)
+		WHERE status = ? ORDER BY priority ASC, weight DESC, id ASC`, StatusActive)
 	if err != nil {
 		return nil, err
 	}
@@ -330,6 +326,61 @@ func (d *DB) CandidatesForModel(model string) ([]*Channel, error) {
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// orderedChannels returns every channel in display order, without stats.
+func (d *DB) orderedChannels() ([]*Channel, error) {
+	rows, err := d.sql.Query(`SELECT ` + channelCols + ` FROM channels
+		ORDER BY priority ASC, weight DESC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Channel
+	for rows.Next() {
+		c, err := scanChannel(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// MoveChannel swaps a channel with its neighbour and renumbers priorities 1..n,
+// so the arrow buttons always produce a stable, gap-free order.
+func (d *DB) MoveChannel(id int64, dir int) error {
+	list, err := d.orderedChannels()
+	if err != nil {
+		return err
+	}
+	idx := -1
+	for i, c := range list {
+		if c.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return ErrNotFound
+	}
+	j := idx + dir
+	if j < 0 || j >= len(list) {
+		return nil
+	}
+	list[idx], list[j] = list[j], list[idx]
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	for i, c := range list {
+		if _, err := tx.Exec(`UPDATE channels SET priority=?, updated_at=? WHERE id=?`, i+1, now, c.ID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (d *DB) ChannelModels() ([]string, error) {
@@ -420,11 +471,12 @@ func (d *DB) SetChannelStatus(id int64, status string) error {
 	return err
 }
 
-// RecoverExpired flips auto_down channels whose cooldown elapsed back to active.
-func (d *DB) RecoverExpired() (int64, error) {
-	res, err := d.sql.Exec(`UPDATE channels SET status=?, updated_at=?
-		WHERE status=? AND down_until > 0 AND down_until <= ?`,
-		StatusActive, time.Now().Unix(), StatusAutoDown, time.Now().Unix())
+// RecoverIdle releases auto_down channels once the gateway has been idle long
+// enough (or the cooldown floor passed) and gives them a clean failure streak.
+func (d *DB) RecoverIdle(now int64) (int64, error) {
+	res, err := d.sql.Exec(`UPDATE channels SET status=?, consecutive_fails=0, down_until=0, updated_at=?
+		WHERE status=? AND down_until <= ?`,
+		StatusActive, now, StatusAutoDown, now)
 	if err != nil {
 		return 0, err
 	}

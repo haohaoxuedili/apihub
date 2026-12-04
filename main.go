@@ -70,18 +70,12 @@ func main() {
 }
 
 func maintenance(ctx context.Context, db *store.DB, logger *log.Logger) {
-	recover := time.NewTicker(30 * time.Second)
 	purge := time.NewTicker(time.Hour)
-	defer recover.Stop()
 	defer purge.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-recover.C:
-			if n, err := db.RecoverExpired(); err == nil && n > 0 {
-				logger.Printf("auto-recovered %d channel(s) after cooldown", n)
-			}
 		case <-purge.C:
 			days := db.GetSettingInt("log_retention_days", 30)
 			before := time.Now().AddDate(0, 0, -days).Unix()

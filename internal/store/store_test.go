@@ -3,6 +3,7 @@ package store
 import (
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func openTestDB(t *testing.T) *DB {
@@ -58,12 +59,22 @@ func TestChannelFailoverState(t *testing.T) {
 		t.Fatalf("after 2 failures: %+v", got)
 	}
 
-	cands, err := db.CandidatesForModel("m")
+	cands, err := db.RoutableChannels()
 	if err != nil {
 		t.Fatalf("candidates: %v", err)
 	}
 	if len(cands) != 0 {
 		t.Fatalf("auto_down channel should be skipped, got %d", len(cands))
+	}
+	if n, err := db.RecoverIdle(time.Now().Unix() + 61); err != nil || n != 1 {
+		t.Fatalf("idle recovery: n=%d err=%v", n, err)
+	}
+	got, _ = db.GetChannel(ch.ID)
+	if got.Status != StatusActive || got.ConsecutiveFails != 0 {
+		t.Fatalf("after idle recovery: %+v", got)
+	}
+	if _, err := db.RecordFailure(ch.ID, "boom", 2, 60, false); err != nil {
+		t.Fatalf("failure after recovery: %v", err)
 	}
 
 	if _, err := db.RecordFailure(ch.ID, "余额不足", 2, 60, true); err != nil {

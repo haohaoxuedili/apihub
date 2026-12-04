@@ -132,6 +132,7 @@ systemctl start apihub
 | 存活 | `GET /healthz`，200 且 `{"ok":true}` |
 | 成功率 | 概览页「成功率」，或 `GET /api/overview?range=1h` 的 `totals` |
 | 渠道异常 | 概览页失败原因 Top；`logs?status=fail&range=1h` |
+| 余额告警 | 配置 SMTP 后可收邮件；同渠道 1 小时最多一封 |
 | 延迟 | `avg_latency_ms`、渠道详情趋势图 |
 | 资源 | 进程 RSS 通常 < 100 MB；SQLite 文件随日志增长 |
 
@@ -154,7 +155,7 @@ curl -fsS http://127.0.0.1:8080/healthz || systemctl restart apihub
 - [ ] 已完成初始化，管理员密码足够强
 - [ ] 控制台只在 HTTPS 后暴露，或仅内网访问
 - [ ] `data/` 权限 700，属主为运行用户
-- [ ] 备份加密，且不放在 Web 目录
+- [ ] 备份加密，且不放在 Web 目录（含渠道 Key 与 SMTP 密码）
 - [ ] 定期轮换接入密钥（设置页可停用旧密钥）
 - [ ] 渠道 Key 使用最小权限/限额的上游账号
 
@@ -165,7 +166,7 @@ curl -fsS http://127.0.0.1:8080/healthz || systemctl restart apihub
 | 启动失败 `open database` | `data/` 不存在或不可写；检查属主与磁盘空间 |
 | 502 且日志 `upstream unreachable` | 渠道 Base URL 错误、DNS、出网被拦；用「测试」按钮验证 |
 | 全部渠道 429 | 上游限流；降低并发或增加渠道，网关只做切换不做限速 |
-| 渠道反复 `auto_down` ↔ `active` | 上游不稳定；调大 `fail_threshold`/`cooldown_seconds`，或停用该渠道 |
+| 渠道反复 `auto_down` ↔ `active` | 上游不稳定；调大 `fail_threshold`/`recover_idle_seconds`，或停用该渠道 |
 | 统计与实际请求数不一致 | 概览只统计最终请求；对比日志时勾选「只看最终请求」 |
 | 日志页很慢 | 缩小时间范围；检查 `log_retention_days` 与数据库大小 |
 | 修改设置不生效 | 设置写入数据库并立即生效；超时类参数对下一个请求生效 |

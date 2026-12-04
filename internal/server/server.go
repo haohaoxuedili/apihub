@@ -18,8 +18,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"apihub/internal/mail"
 	"apihub/internal/store"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -38,6 +40,10 @@ type Server struct {
 	static   fs.FS
 	loginMu  sync.Mutex
 	attempts map[string]*loginAttempts
+
+	lastReq      atomic.Int64 // unix seconds of the previous relay request
+	alertMu      sync.Mutex
+	quotaAlertAt map[int64]int64 // channel id -> last alert unix time
 }
 
 type loginAttempts struct {
@@ -47,10 +53,11 @@ type loginAttempts struct {
 
 func New(db *store.DB, logger *log.Logger) (*Server, error) {
 	s := &Server{
-		db:       db,
-		logger:   logger,
-		started:  time.Now(),
-		attempts: map[string]*loginAttempts{},
+		db:           db,
+		logger:       logger,
+		started:      time.Now(),
+		attempts:     map[string]*loginAttempts{},
+		quotaAlertAt: map[int64]int64{},
 	}
 	tr := &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
@@ -150,11 +157,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/channels/{id}/recover", s.authedAPI(s.apiChannelRecover))
 	mux.HandleFunc("POST /api/channels/{id}/disable", s.authedAPI(s.apiChannelDisable))
 	mux.HandleFunc("POST /api/channels/{id}/test", s.authedAPI(s.apiChannelTest))
+	mux.HandleFunc("POST /api/channels/{id}/move", s.authedAPI(s.apiChannelMove))
 	mux.HandleFunc("GET /api/logs", s.authedAPI(s.apiLogs))
 	mux.HandleFunc("GET /api/logs.csv", s.authedAPI(s.apiLogsCSV))
 	mux.HandleFunc("GET /api/meta", s.authedAPI(s.apiMeta))
 	mux.HandleFunc("GET /api/settings", s.authedAPI(s.apiGetSettings))
 	mux.HandleFunc("PUT /api/settings", s.authedAPI(s.apiPutSettings))
+	mux.HandleFunc("POST /api/settings/test-mail", s.authedAPI(s.apiTestMail))
 	mux.HandleFunc("GET /api/keys", s.authedAPI(s.apiKeys))
 	mux.HandleFunc("POST /api/keys", s.authedAPI(s.apiKeyCreate))
 	mux.HandleFunc("DELETE /api/keys/{id}", s.authedAPI(s.apiKeyDelete))
@@ -489,6 +498,76 @@ func (s *Server) apiChangePassword(w http.ResponseWriter, r *http.Request) {
 	_ = s.db.SetSetting("session_secret", randomHex(32))
 	s.setSession(w, r)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// pickChannels returns the call order for the current mode. Manual mode uses
+// exactly one operator-selected channel and never fails over.
+func (s *Server) pickChannels(manual bool) ([]*store.Channel, error) {
+	if manual {
+		id := int64(s.db.GetSettingInt("manual_channel_id", 0))
+		if id <= 0 {
+			return nil, nil
+		}
+		ch, err := s.db.GetChannel(id)
+		if err != nil {
+			return nil, nil
+		}
+		return []*store.Channel{ch}, nil
+	}
+	return s.db.RoutableChannels()
+}
+
+func (s *Server) smtpConfig() mail.Config {
+	to := []string{}
+	for _, p := range strings.FieldsFunc(s.db.GetSetting("smtp_to", ""), func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\n'
+	}) {
+		if p = strings.TrimSpace(p); p != "" {
+			to = append(to, p)
+		}
+	}
+	return mail.Config{
+		Host:     strings.TrimSpace(s.db.GetSetting("smtp_host", "")),
+		Port:     s.db.GetSettingInt("smtp_port", 587),
+		Username: s.db.GetSetting("smtp_username", ""),
+		Password: s.db.GetSetting("smtp_password", ""),
+		From:     strings.TrimSpace(s.db.GetSetting("smtp_from", "")),
+		To:       to,
+		TLS:      s.db.GetSetting("smtp_tls", "0") == "1",
+	}
+}
+
+// alertQuota e-mails the operator when a channel runs out of balance. Alerts
+// are deduplicated per channel so a burst of requests sends one mail.
+func (s *Server) alertQuota(ch *store.Channel, status int, reason string) {
+	if s.db.GetSetting("alert_enabled", "1") != "1" {
+		return
+	}
+	cfg := s.smtpConfig()
+	if !cfg.Valid() {
+		return
+	}
+	cooldown := int64(s.db.GetSettingInt("alert_cooldown_seconds", 3600))
+	now := time.Now().Unix()
+	s.alertMu.Lock()
+	if last, ok := s.quotaAlertAt[ch.ID]; ok && now-last < cooldown {
+		s.alertMu.Unlock()
+		return
+	}
+	s.quotaAlertAt[ch.ID] = now
+	s.alertMu.Unlock()
+
+	site := s.db.GetSetting("site_name", "API 聚合台")
+	subject := fmt.Sprintf("【%s】渠道余额不足：%s", site, ch.Name)
+	body := fmt.Sprintf("时间：%s\n站点：%s\n渠道：%s（ID %d）\n上游模型：%s\nHTTP 状态：%d\n错误：%s\n\n该渠道已转入“需手动恢复”，充值或更换 Key 后在控制台点击「恢复」即可重新参与调用。\n",
+		time.Now().Format("2006-01-02 15:04:05"), site, ch.Name, ch.ID, ch.EffectiveModel(), status, reason)
+	go func() {
+		if err := mail.Send(cfg, subject, body); err != nil {
+			s.logf("quota alert mail failed: %v", err)
+			return
+		}
+		s.logf("quota alert mail sent for channel %d", ch.ID)
+	}()
 }
 
 func (s *Server) logf(format string, args ...any) {

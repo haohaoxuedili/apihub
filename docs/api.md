@@ -20,9 +20,10 @@ Authorization: Bearer <接入密钥>
 | POST | `/v1/completions` | 文本补全 |
 | POST | `/v1/embeddings` | 向量 |
 | POST | `/v1/responses` | Responses API |
-| GET | `/v1/models` | 当前可用渠道的模型并集 |
+| GET | `/v1/models` | 唯一的对外模型 ID |
 
-其他 `/v1/*` 路径按请求体 `model` 路由并原样转发；只接受 JSON。
+请求体的 `model` 必须等于「对外模型 ID」（`settings.public_model`）；转发时会被替换成该渠道的上游模型 ID。
+`public_model` 为空时按渠道模型名路由（兼容旧数据）。
 
 ### 请求示例
 
@@ -106,7 +107,10 @@ GET /api/overview?range=24h
                 "status": "active", "attempts": 900, "successes": 890,
                 "total_tokens": 1200000, "avg_latency_ms": 760}],
   "errors": [{"status_code": 429, "error": "Rate limit reached", "count": 9}],
-  "recent": []
+  "recent": [],
+  "mode": "auto",
+  "public_model": "gpt-4o-mini",
+  "manual_channel_id": 0
 }
 ```
 
@@ -120,6 +124,7 @@ GET /api/overview?range=24h
 | PUT | `/api/channels/{id}` | 更新；`api_key` 传空字符串表示不修改 |
 | DELETE | `/api/channels/{id}` | 删除（历史日志保留） |
 | POST | `/api/channels/{id}/test` | 连通性测试（GET 上游 `/v1/models`，12s 超时） |
+| POST | `/api/channels/{id}/move` | 上移/下移渠道：`{"direction":"up"｜"down"}` |
 | POST | `/api/channels/{id}/recover` | 恢复为 `active`，连续失败清零 |
 | POST | `/api/channels/{id}/disable` | 手动停用为 `manual_down` |
 
@@ -130,8 +135,7 @@ GET /api/overview?range=24h
   "name": "主渠道",
   "base_url": "https://api.example.com/v1",
   "api_key": "sk-upstream",
-  "model": "gpt-4o-mini",
-  "upstream_model": "",
+  "model": "deepseek-chat",
   "priority": 10,
   "weight": 1,
   "note": "备用：xx 中转"
@@ -141,11 +145,12 @@ GET /api/overview?range=24h
 字段约束：
 
 - `base_url` 必须以 `http://` 或 `https://` 开头，结尾 `/` 会被去掉；
-- `model` 是客户端调用名，也是路由键；
-- `upstream_model` 留空表示转发时不做替换；
-- `priority` ≥ 1，越小越先调用；`weight` ≥ 1，仅在同优先级内排序。
+- `model` 是**供应商的上游模型 ID**，网关转发时用它替换客户端请求里的模型名；
+- 仍然接受旧字段 `upstream_model`，与 `model` 同时存在时以 `upstream_model` 为准；
+- `priority` ≥ 1，越小越先调用；`weight` ≥ 1，仅在同优先级内排序；
+- 移动接口会把整张表的优先级重排为 1..N，保证顺序连续。
 
-渠道状态：`active`（正常）、`auto_down`（连续失败自动降级，冷却后自愈）、
+渠道状态：`active`（正常）、`auto_down`（连续失败自动降级，静默期后重试）、
 `manual_down`（需人工恢复）。
 
 ### 日志
@@ -188,7 +193,8 @@ GET /api/logs?channel_id=1&range=24h&status=fail&final=1&page=1&page_size=50
 | 方法 | 路径 | 请求体 / 说明 |
 | --- | --- | --- |
 | GET | `/api/settings` | 当前配置 |
-| PUT | `/api/settings` | 见下方字段，全部可选 |
+| PUT | `/api/settings` | 见下方字段，全部可选（只更新传入的键） |
+| POST | `/api/settings/test-mail` | 用已保存的 SMTP 配置发一封测试邮件 |
 | GET | `/api/keys` | 密钥列表（含明文，仅管理员） |
 | POST | `/api/keys` | `{name}` → 新密钥 |
 | DELETE | `/api/keys/{id}` | 删除 |
@@ -197,16 +203,31 @@ GET /api/logs?channel_id=1&range=24h&status=fail&final=1&page=1&page_size=50
 ```json
 {
   "site_name": "API 聚合台",
+  "public_model": "gpt-4o-mini",
+  "mode": "auto",
+  "manual_channel_id": 0,
   "fail_threshold": 2,
-  "cooldown_seconds": 60,
+  "recover_idle_seconds": 900,
   "max_attempts": 5,
   "request_timeout_seconds": 300,
   "stream_timeout_seconds": 600,
-  "log_retention_days": 30
+  "log_retention_days": 30,
+  "alert_enabled": true,
+  "alert_cooldown_seconds": 3600,
+  "smtp_host": "smtp.example.com",
+  "smtp_port": 587,
+  "smtp_username": "alert@example.com",
+  "smtp_password": "",
+  "smtp_from": "alert@example.com",
+  "smtp_to": "me@example.com",
+  "smtp_tls": false
 }
 ```
 
-数值会被限制在允许范围内；传 0 或负数使用默认值。
+`mode` 只能是 `auto` 或 `manual`；`manual_channel_id` 为 0 表示未选择。
+`recover_idle_seconds` 即「静默重试间隔」，默认 900 秒（15 分钟）。
+`smtp_password` 传空字符串表示保留原密码；GET 只返回 `smtp_password_set: true/false`。
+数值会被限制在允许范围内，传 0 或负数使用默认值。
 
 ### 其他
 
