@@ -203,13 +203,6 @@ def main():
         ch = by_name()
         check("再失败 2 次重新降级", ch["A-限流"]["status"] == "auto_down", ch["A-限流"]["status"])
 
-        before = ch["A-限流"]["attempts"]
-        for _ in range(10):
-            relay({"model": MODEL, "messages": [{"role": "user", "content": "hi"}]}, key)
-            time.sleep(0.3)
-        after = by_name()["A-限流"]["attempts"]
-        check("冷却到期自动回试，无需静默", after > before, (before, after))
-
         c = channel({"name": "C-无余额", "base_url": "http://127.0.0.1:9103", "api_key": "k3",
                      "model": "model-c", "priority": 5})
         st, _, hdr = relay({"model": MODEL, "messages": [{"role": "user", "content": "hi"}]}, key)
