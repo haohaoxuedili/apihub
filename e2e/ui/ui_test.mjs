@@ -119,6 +119,8 @@ try {
       && w.document.querySelectorAll('#recentTable tbody tr').length >= 1);
     check('概览：6 张指标卡 + 渠道表 + 最近调用', ok,
       `cards=${w.document.querySelectorAll('#cards .card').length} rows=${w.document.querySelectorAll('#channelTable tbody tr').length}`);
+    check('概览：静态资源带版本号', !!w.document.querySelector('script[src*="/static/app.js?v="]')
+      && !!w.document.querySelector('link[href*="/static/app.css?v="]'));
     const bodyText = w.document.body.textContent || '';
     check('概览：并发 / RPM / TPM 指标', bodyText.includes('当前并发') && bodyText.includes('当前 RPM') && bodyText.includes('当前 TPM'));
     check('概览：无图表 + 日期筛选', !w.document.querySelector('#chart')

@@ -93,6 +93,14 @@ func New(db *store.DB, logger *log.Logger) (*Server, error) {
 
 	funcs := template.FuncMap{
 		"version": func() string { return Version },
+		"asset": func(name string) string {
+			b, err := fs.ReadFile(s.static, name)
+			if err != nil {
+				return name
+			}
+			sum := sha256.Sum256(b)
+			return name + "?v=" + hex.EncodeToString(sum[:4])
+		},
 	}
 	pages := map[string]string{
 		"dashboard": "dashboard.html",
@@ -124,7 +132,14 @@ func New(db *store.DB, logger *log.Logger) (*Server, error) {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(s.static))))
+	mux.Handle("GET /static/", http.StripPrefix("/static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("v") != "" {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		http.FileServer(http.FS(s.static)).ServeHTTP(w, r)
+	})))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.db.Ping(); err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
