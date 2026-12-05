@@ -476,15 +476,16 @@
         <td class="num">${pct(c.successes, c.attempts)}</td>
         <td class="num">${compact(c.total_tokens)}</td>
         <td class="actions">
+          ${c.status === 'active' ? '' : `<button class="btn sm" data-act="recover" data-id="${c.id}">恢复</button>`}
           <button class="btn sm" data-act="edit" data-id="${c.id}">编辑</button>
           <button class="btn sm" data-act="test" data-id="${c.id}">测试</button>
+          ${c.status === 'active' ? `<button class="btn sm" data-act="disable" data-id="${c.id}">停用</button>` : ''}
           <button class="btn sm danger" data-act="del" data-id="${c.id}">删除</button>
         </td>
         <td class="last-err">
           ${c.last_error
             ? `<div class="dim" style="font-size:11px">${time(c.last_error_at, true)}</div>
-               <div class="err-text" title="${esc(c.last_error)}">${esc(c.last_error)}</div>
-               ${c.status === 'manual_down' ? `<button class="btn sm" data-act="recover" data-id="${c.id}">恢复</button>` : ''}`
+               <div class="err-text" title="${esc(c.last_error)}">${esc(c.last_error)}</div>`
             : '<span class="dim">—</span>'}
         </td>
       </tr>`);
@@ -580,6 +581,13 @@
           btn.disabled = true; btn.textContent = '恢复中…';
           await api('/api/channels/' + id + '/recover', { method: 'POST', body: {} });
           toast('已恢复，下一次调用生效', 'ok');
+          await load();
+          return;
+        }
+        if (act === 'disable') {
+          btn.disabled = true; btn.textContent = '停用中…';
+          await api('/api/channels/' + id + '/disable', { method: 'POST', body: {} });
+          toast('已停用，点「恢复」重新启用', 'ok');
           await load();
           return;
         }
