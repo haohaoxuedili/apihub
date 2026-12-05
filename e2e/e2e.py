@@ -2,6 +2,7 @@
 """End-to-end test: single public model, failover, idle recovery, manual mode,
 priority arrows, quota e-mail, logs and stats."""
 import base64
+import http.client
 import http.cookiejar
 import json
 import os
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:18080")
@@ -254,6 +256,31 @@ def main():
               and row.get("total_tokens") == 30,
               {k: row.get(k) for k in ("prompt_tokens", "completion_tokens", "total_tokens")})
         check("日志记录渠道模型", row.get("channel_model") == "model-b", row.get("channel_model"))
+
+        # 客户端拿到 finish_reason 就断开（不等 [DONE]）不应记为失败
+        u = urllib.parse.urlsplit(BASE)
+        conn = http.client.HTTPConnection(u.hostname, u.port, timeout=10)
+        sbody = json.dumps({"model": MODEL, "messages": [{"role": "user", "content": "hi"}],
+                            "stream": True}).encode()
+        conn.request("POST", "/v1/chat/completions", sbody,
+                     {"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+        resp = conn.getresponse()
+        seen = b""
+        while b'"finish_reason": "stop"' not in seen and b'"finish_reason":"stop"' not in seen:
+            part = resp.read(64)
+            if not part:
+                break
+            seen += part
+        conn.close()
+        row2 = {}
+        for _ in range(10):
+            time.sleep(0.2)
+            _, lg2 = api("GET", "/api/logs?page=1&page_size=1&final=1")
+            row2 = (lg2.get("logs") or [{}])[0]
+            if row2 and row2.get("ok") is True:
+                break
+        check("客户端提前断开不记失败", row2.get("ok") is True and not row2.get("err"),
+              (row2.get("ok"), row2.get("status_code"), row2.get("err")))
 
         e = channel({"name": "E-连不上", "base_url": "http://127.0.0.1:9105", "api_key": "k5",
                      "model": "model-e", "priority": 3})

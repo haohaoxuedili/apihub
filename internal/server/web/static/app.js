@@ -105,9 +105,9 @@
     return '<span class="badge r"><span class="dot r"></span>需手动恢复</span>';
   }
 
-  const resultBadge = (ok) => ok
+  const resultBadge = (ok, status) => ok
     ? '<span class="badge g">成功</span>'
-    : '<span class="badge r">失败</span>';
+    : (status === 499 ? '<span class="badge n">客户端中断</span>' : '<span class="badge r">失败</span>');
 
   // ---------- chart ----------
   function niceMax(v) {
@@ -377,7 +377,7 @@
           <td class="mono">${esc(l.channel_model || l.req_model)}</td>
           <td class="num">${compact(l.total_tokens)}</td>
           <td class="num">${dur(l.latency_ms)}</td>
-          <td>${resultBadge(l.ok)}</td>
+          <td>${resultBadge(l.ok, l.status_code)}</td>
           <td class="err-cell" title="${esc(l.err)}">${esc(l.err || '—')}</td>
         </tr>`);
         $('#recentTable').innerHTML = tableHTML([
@@ -638,7 +638,7 @@
           <td class="num">${nfmt(l.prompt_tokens)}</td>
           <td class="num">${nfmt(l.completion_tokens)}</td>
           <td class="num">${dur(l.latency_ms)}</td>
-          <td>${resultBadge(l.ok)}${l.final ? '' : '<span class="badge n" style="margin-left:4px">重试中</span>'}</td>
+          <td>${resultBadge(l.ok, l.status_code)}${l.final ? '' : '<span class="badge n" style="margin-left:4px">重试中</span>'}</td>
           <td class="err-cell" title="${esc(l.err)}">${esc(l.err || '—')}</td>
         </tr>`);
         $('#recentTable').innerHTML = tableHTML([
@@ -743,7 +743,7 @@
           <td class="num">${nfmt(l.prompt_tokens)}</td>
           <td class="num">${nfmt(l.completion_tokens)}</td>
           <td class="num">${dur(l.latency_ms)}${l.first_byte_ms ? `<span class="dim"> / ${l.first_byte_ms}ms</span>` : ''}</td>
-          <td>${resultBadge(l.ok)}${l.final ? '' : '<span class="badge n" style="margin-left:4px">重试中</span>'}</td>
+          <td>${resultBadge(l.ok, l.status_code)}${l.final ? '' : '<span class="badge n" style="margin-left:4px">重试中</span>'}</td>
           <td class="mono dim nowrap">${esc(l.request_id)}</td>
           <td class="err-cell" title="${esc(l.err)}">${esc(l.err || '—')}</td>
         </tr>`);

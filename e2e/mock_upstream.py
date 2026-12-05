@@ -8,6 +8,7 @@
 import json
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODES = {
@@ -76,6 +77,8 @@ class Handler(BaseHTTPRequestHandler):
                 "usage": {"prompt_tokens": 21, "completion_tokens": 9, "total_tokens": 30},
             }
             self.wfile.write(b"data: " + json.dumps(tail).encode() + b"\n\n")
+            self.wfile.flush()
+            time.sleep(0.6)
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
             return

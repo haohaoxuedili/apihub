@@ -21,6 +21,7 @@ import (
 type relayMeta struct {
 	prompt, completion, total int64
 	firstByte                 int64
+	finish                    bool
 }
 
 // relayHandler is the OpenAI-compatible entry point. It routes by the "model"
@@ -159,9 +160,18 @@ func (s *Server) relayHandler(w http.ResponseWriter, r *http.Request) {
 			if serr != nil {
 				// The response already started; record what really happened.
 				entry.OK = false
-				entry.Err = "stream interrupted: " + trimErr(serr)
-				_ = s.db.UpdateLogFailure(entry.ID, http.StatusBadGateway, entry.Err)
-				if r.Context().Err() == nil && !manualMode {
+				status := http.StatusBadGateway
+				msg := "stream interrupted: " + trimErr(serr)
+				clientGone := errors.Is(serr, context.Canceled) || r.Context().Err() != nil
+				if clientGone {
+					status = 499
+					msg = "client closed the connection"
+				}
+				entry.Err = msg
+				_ = s.db.UpdateLogFailure(entry.ID, status, msg)
+				if clientGone {
+					s.logf("stream %s channel %d closed by client after %dms", entry.RequestID, ch.ID, latency)
+				} else if !manualMode {
 					_, _ = s.db.RecordFailure(ch.ID, entry.Err, threshold, cooldown, false)
 				}
 			} else if !manualMode {
@@ -577,6 +587,9 @@ func (s *Server) streamThrough(w http.ResponseWriter, r io.Reader, meta *relayMe
 				meta.firstByte = time.Since(start).Milliseconds()
 			}
 			if _, werr := w.Write(line); werr != nil {
+				if meta.finish {
+					return nil
+				}
 				return werr
 			}
 			if flusher != nil {
@@ -585,8 +598,13 @@ func (s *Server) streamThrough(w http.ResponseWriter, r io.Reader, meta *relayMe
 			trimmed := bytes.TrimSpace(line)
 			if bytes.HasPrefix(trimmed, []byte("data:")) {
 				payload := bytes.TrimSpace(trimmed[5:])
-				if len(payload) > 0 && payload[0] == '{' {
+				if bytes.Equal(payload, []byte("[DONE]")) {
+					meta.finish = true
+				} else if len(payload) > 0 && payload[0] == '{' {
 					parseUsageJSON(payload, meta)
+					if hasFinishReason(payload) {
+						meta.finish = true
+					}
 				}
 			}
 		}
@@ -594,9 +612,31 @@ func (s *Server) streamThrough(w http.ResponseWriter, r io.Reader, meta *relayMe
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
+			// Clients often stop reading as soon as the final chunk arrives,
+			// without waiting for [DONE]; treat that as a completed stream.
+			if errors.Is(err, context.Canceled) && meta.finish {
+				return nil
+			}
 			return err
 		}
 	}
+}
+
+func hasFinishReason(data []byte) bool {
+	var v struct {
+		Choices []struct {
+			FinishReason *string `json:"finish_reason"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return false
+	}
+	for _, c := range v.Choices {
+		if c.FinishReason != nil && *c.FinishReason != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func parseUsageJSON(data []byte, meta *relayMeta) {
