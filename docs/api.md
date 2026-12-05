@@ -153,7 +153,7 @@ GET /api/overview?range=24h
 - 更新时 `priority`/`weight` 传 0 表示保持原值；`api_key` 传空表示不修改；
 - `POST /api/channels/apply` 在一个事务里删除渠道并把剩余渠道重排为 1..N，用于 WebUI 的「保存更改」。
 
-渠道状态：`active`（正常）、`auto_down`（连续失败自动降级，静默期后重试）、
+渠道状态：`active`（正常）、`auto_down`（连续失败自动降级，冷却到期后自动回试）、
 `manual_down`（需人工恢复）。
 
 ### 日志

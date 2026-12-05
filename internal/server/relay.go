@@ -75,21 +75,16 @@ func (s *Server) relayHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Track idleness before counting this request, so a long quiet period is
-	// what releases auto-demoted channels (not a fixed timer).
+	// Auto-demoted channels come back when their cooldown expires, and a long
+	// quiet period releases them immediately. Without the cooldown check a
+	// demoted channel would stay out forever while traffic keeps flowing.
 	now := time.Now().Unix()
-	prev := s.lastReq.Swap(now)
+	s.lastReq.Store(now)
 	manualMode := s.db.GetSetting("mode", "auto") == "manual"
 	idleWindow := s.db.GetSettingInt("recover_idle_seconds", 900)
 	if !manualMode {
-		idle := now
-		if prev > 0 {
-			idle = now - prev
-		}
-		if int(idle) >= idleWindow {
-			if n, err := s.db.RecoverIdle(now); err == nil && n > 0 {
-				s.logf("idle recovery: %d channel(s) back to active", n)
-			}
+		if n, err := s.db.RecoverIdle(now); err == nil && n > 0 {
+			s.logf("cooldown recovery: %d channel(s) back to active", n)
 		}
 	}
 
