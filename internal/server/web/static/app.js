@@ -480,11 +480,18 @@
           <button class="btn sm" data-act="test" data-id="${c.id}">测试</button>
           <button class="btn sm danger" data-act="del" data-id="${c.id}">删除</button>
         </td>
+        <td class="last-err">
+          ${c.last_error
+            ? `<div class="dim" style="font-size:11px">${time(c.last_error_at, true)}</div>
+               <div class="err-text" title="${esc(c.last_error)}">${esc(c.last_error)}</div>
+               ${c.status === 'manual_down' ? `<button class="btn sm" data-act="recover" data-id="${c.id}">恢复</button>` : ''}`
+            : '<span class="dim">—</span>'}
+        </td>
       </tr>`);
       $('#channelTable').innerHTML = tableHTML([
         { label: '排序' }, { label: '状态' }, { label: '提供商 / URL' }, { label: '模型 ID' },
         { label: '优先级', cls: 'num' }, { label: '请求', cls: 'num' }, { label: '成功率', cls: 'num' },
-        { label: 'Token', cls: 'num' }, { label: '操作', cls: 'num' }
+        { label: 'Token', cls: 'num' }, { label: '操作', cls: 'num' }, { label: '最后一次报错' }
       ], trs, '还没有提供商，点右上角「添加提供商」');
       $('#saveBtn').disabled = !dirty();
       $('#saveBtn').textContent = dirty() ? '保存更改' : '已保存';
@@ -567,6 +574,13 @@
           btn.disabled = false; btn.textContent = '测试';
           if (r.ok) toast('连接正常 · ' + r.latency_ms + 'ms · 消耗 ' + (r.tokens || 0) + ' tokens', 'ok');
           else toast('连接失败：' + (r.error || ('HTTP ' + r.status)), 'bad');
+          return;
+        }
+        if (act === 'recover') {
+          btn.disabled = true; btn.textContent = '恢复中…';
+          await api('/api/channels/' + id + '/recover', { method: 'POST', body: {} });
+          toast('已恢复，下一次调用生效', 'ok');
+          await load();
           return;
         }
       } catch (e) { toast(e.message, 'bad'); }

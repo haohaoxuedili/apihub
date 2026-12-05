@@ -153,6 +153,9 @@ try {
     check('渠道页：每行有编辑/测试/删除', w.document.querySelectorAll('#channelTable button[data-act="edit"]').length === 4
       && w.document.querySelectorAll('#channelTable button[data-act="test"]').length === 4
       && w.document.querySelectorAll('#channelTable button[data-act="del"]').length === 4);
+    check('渠道页：最右列显示最后一次报错', w.document.querySelector('#channelTable thead').textContent.includes('最后一次报错')
+      && !!w.document.querySelector('#channelTable .last-err .err-text'));
+    check('渠道页：手动恢复渠道带恢复按钮', w.document.querySelectorAll('#channelTable .last-err button[data-act="recover"]').length >= 1);
     check('渠道页：无 JS 运行错误', errors.length === 0, errors[0] || '');
     w.close();
   }

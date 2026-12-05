@@ -295,6 +295,8 @@ def main():
         ch = by_name()
         check("Key 失效立即转人工", ch["G-坏Key"]["status"] == "manual_down", ch["G-坏Key"]["status"])
         check("坏 Key 不触发邮件", len(mails()) == 1, len(mails()))
+        check("列表返回最后一次报错", "Incorrect API key" in (ch["G-坏Key"].get("last_error") or "")
+              and ch["G-坏Key"].get("last_error_at", 0) > 0, ch["G-坏Key"].get("last_error"))
 
         m1 = channel({"name": "M1-排序", "base_url": "http://127.0.0.1:9102", "api_key": "k7",
                       "model": "model-m", "priority": 900})

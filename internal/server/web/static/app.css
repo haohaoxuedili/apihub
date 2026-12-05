@@ -142,6 +142,10 @@ td.mono{font-family:var(--mono);font-size:12px}
 .muted{color:var(--muted)}
 .dim{color:var(--muted-2)}
 .err-cell{max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#ffb4b9;font-size:12px}
+.last-err{max-width:380px}
+.last-err .err-text{font-size:11.5px;line-height:1.45;color:#ffb4b9;word-break:break-word;
+  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.last-err .btn{margin-top:4px}
 .badge{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-size:11.5px;border:1px solid transparent;white-space:nowrap}
 .badge.g{color:#8ef0b0;background:rgba(34,197,94,.10);border-color:rgba(34,197,94,.22)}
 .badge.a{color:#ffd28a;background:rgba(245,165,36,.10);border-color:rgba(245,165,36,.25)}
@@ -288,6 +292,8 @@ td.sort{width:34px;white-space:nowrap;padding-right:0}
   .table-wrap tbody td:not([data-label])::before{content:''}
   .table-wrap tbody td.opt{display:none}
   .table-wrap tbody td.err-cell{max-width:none;overflow:visible;text-overflow:clip;white-space:normal}
+  .table-wrap tbody td.last-err{max-width:none}
+  .table-wrap tbody td.last-err .err-text{display:block;text-align:left;overflow:visible;-webkit-line-clamp:unset}
   .table-wrap tbody td.sort{justify-content:flex-end;padding-top:2px}
   .table-wrap tbody td.sort::before{content:''}
   .table-wrap tbody td.actions{padding-top:10px;margin-top:4px;border-top:1px solid var(--line-soft);flex-wrap:wrap}
