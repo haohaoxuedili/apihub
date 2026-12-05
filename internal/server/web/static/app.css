@@ -68,6 +68,14 @@ button,input,select,textarea{font:inherit;color:inherit}
 .topbar h1{font-size:17px;margin:0;font-weight:600;letter-spacing:.2px}
 .topbar .spacer{flex:1}
 .content{padding:22px 26px 46px;max-width:1360px;width:100%}
+@media(min-width:1440px){
+  .content{max-width:1560px}
+  .last-err{max-width:520px}
+}
+@media(min-width:1800px){
+  .content{max-width:1760px}
+  .last-err{max-width:660px}
+}
 
 /* ---------- cards ---------- */
 .grid{display:grid;gap:14px}
