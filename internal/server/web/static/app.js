@@ -374,7 +374,7 @@
         const recent = (d.recent || []).map((l) => `<tr>
           <td class="mono dim nowrap">${time(l.ts)}</td>
           <td>${esc(l.channel_name || '—')}</td>
-          <td class="mono">${esc(l.req_model)}</td>
+          <td class="mono">${esc(l.channel_model || l.req_model)}</td>
           <td class="num">${compact(l.total_tokens)}</td>
           <td class="num">${dur(l.latency_ms)}</td>
           <td>${resultBadge(l.ok)}</td>
@@ -634,7 +634,7 @@
 
         const rows = (d.logs || []).map((l) => `<tr>
           <td class="mono dim nowrap">${time(l.ts)}</td>
-          <td class="mono">${esc(l.req_model)}</td>
+          <td class="mono">${esc(l.channel_model || l.req_model)}</td>
           <td class="num">${nfmt(l.prompt_tokens)}</td>
           <td class="num">${nfmt(l.completion_tokens)}</td>
           <td class="num">${dur(l.latency_ms)}</td>
@@ -738,7 +738,7 @@
           <td class="mono dim nowrap">${time(l.ts, true)}</td>
           <td><a class="link" href="/channels/${l.channel_id}">${esc(l.channel_name || '—')}</a></td>
           <td class="mono dim nowrap">${esc(l.api_key_name || '—')}</td>
-          <td class="mono">${esc(l.req_model)}</td>
+          <td class="mono" title="${esc(l.req_model)}">${esc(l.channel_model || l.req_model)}</td>
           <td class="mono dim">${esc(l.path.replace('/v1/', ''))}</td>
           <td class="num">${nfmt(l.prompt_tokens)}</td>
           <td class="num">${nfmt(l.completion_tokens)}</td>

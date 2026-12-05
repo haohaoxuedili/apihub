@@ -247,6 +247,14 @@ def main():
         text = _.decode("utf-8", "replace")
         check("流式请求透传", st == 200 and "[DONE]" in text, f"{st} {text[:120]!r}")
 
+        time.sleep(0.3)
+        _, lg = api("GET", "/api/logs?page=1&page_size=1&final=1")
+        row = (lg.get("logs") or [{}])[0]
+        check("流式 Token 回填入库", row.get("prompt_tokens") == 21 and row.get("completion_tokens") == 9
+              and row.get("total_tokens") == 30,
+              {k: row.get(k) for k in ("prompt_tokens", "completion_tokens", "total_tokens")})
+        check("日志记录渠道模型", row.get("channel_model") == "model-b", row.get("channel_model"))
+
         e = channel({"name": "E-连不上", "base_url": "http://127.0.0.1:9105", "api_key": "k5",
                      "model": "model-e", "priority": 3})
         st, _, hdr = relay({"model": MODEL, "messages": [{"role": "user", "content": "hi"}]}, key)

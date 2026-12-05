@@ -681,6 +681,14 @@ func (d *DB) UpdateLogFailure(id int64, status int, errMsg string) error {
 	return err
 }
 
+// UpdateLogUsage fills token usage and first-byte timing after the upstream
+// body has been consumed: streaming logs are inserted before usage arrives.
+func (d *DB) UpdateLogUsage(id, prompt, completion, total, firstByte int64) error {
+	_, err := d.sql.Exec(`UPDATE logs SET prompt_tokens=?, completion_tokens=?, total_tokens=?, first_byte_ms=?
+		WHERE id=?`, prompt, completion, total, firstByte, id)
+	return err
+}
+
 func b2i(b bool) int {
 	if b {
 		return 1

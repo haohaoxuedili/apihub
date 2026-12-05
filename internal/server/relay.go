@@ -155,6 +155,7 @@ func (s *Server) relayHandler(w http.ResponseWriter, r *http.Request) {
 			lastLogID = entry.ID
 			committed = true
 			serr := s.writeSuccess(w, res, upstreamBody, meta, peek.Stream, ch)
+			s.recordUsage(entry.ID, meta)
 			if serr != nil {
 				// The response already started; record what really happened.
 				entry.OK = false
@@ -552,6 +553,15 @@ func writeRaw(w http.ResponseWriter, res *callResult, body []byte) {
 	}
 	w.WriteHeader(res.status)
 	_, _ = w.Write(body)
+}
+
+// recordUsage backfills tokens and first-byte timing that streaming only
+// learns while the body is being copied to the client.
+func (s *Server) recordUsage(id int64, meta *relayMeta) {
+	if id == 0 || (meta.prompt == 0 && meta.completion == 0 && meta.total == 0 && meta.firstByte == 0) {
+		return
+	}
+	_ = s.db.UpdateLogUsage(id, meta.prompt, meta.completion, meta.total, meta.firstByte)
 }
 
 // streamThrough copies SSE bytes to the client while collecting usage.
