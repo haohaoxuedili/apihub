@@ -65,8 +65,8 @@ curl https://gateway.example.com/v1/chat/completions \
 
 ### 会话
 
-除 `/api/login`、`/api/setup` 外均需登录 Cookie `apihub_session`。
-写操作（POST/PUT/DELETE）必须带：
+除 `/api/login`、`/api/setup` 外均需登录 Cookie `apihub_session`，或用管理 Token（见下方「管理 API」）代替。
+写操作（POST/PUT/DELETE）用 Cookie 时必须带：
 
 ```http
 X-Apihub-CSRF: 1
@@ -202,6 +202,37 @@ GET /api/logs?channel_id=1&range=24h&status=fail&final=1&page=1&page_size=50
 | POST | `/api/keys` | `{name}` → 新密钥 |
 | DELETE | `/api/keys/{id}` | 删除 |
 | POST | `/api/keys/{id}/toggle` | `{enabled: true/false}` |
+| GET | `/api/admin-tokens` | 管理 Token 列表（含明文，仅管理员） |
+| POST | `/api/admin-tokens` | `{name}` → `{id,name,token,enabled,created_at}` |
+| DELETE | `/api/admin-tokens/{id}` | 删除 |
+| POST | `/api/admin-tokens/{id}/toggle` | `{enabled: true/false}` |
+
+### 管理 API（用 Token 免登录调用）
+
+除 `/api/login`、`/api/setup` 外的全部 `/api/*` 接口，都可以用管理 Token 代替浏览器会话调用，权限等同管理员。
+管理 Token 在「设置 → 管理 API」生成（`sk-admin-…`，只在生成时显示一次，可停用/删除）。
+
+```http
+GET /api/channels
+Authorization: Bearer sk-admin-xxxxxxxx
+```
+
+也接受请求头 `X-Apihub-Token: sk-admin-…`。用 Token 认证时**不需要** Cookie、`X-Apihub-CSRF` 头，也不做同源检查；
+写操作仍要求 `Content-Type: application/json`。无 Token 且无会话返回 `401`；Token 无效或已停用同样返回 `401`。
+
+因为 Token 权限很高，仅应在受信任的脚本 / 服务器上使用，切勿放入前端页面或公开仓库。通过 API 还可以把渠道切到手动模式、
+恢复/停用渠道、重排优先级、改上游 Key、增删接入密钥、修改任意设置、导出日志等，例如：
+
+```bash
+# 把渠道 3 设为手动模式固定使用
+curl -X PUT https://gateway.example.com/api/settings \
+  -H "Authorization: Bearer sk-admin-xxx" -H "Content-Type: application/json" \
+  -d '{"mode":"manual","manual_channel_id":3}'
+
+# 恢复一个被降级的渠道
+curl -X POST https://gateway.example.com/api/channels/2/recover \
+  -H "Authorization: Bearer sk-admin-xxx" -H "Content-Type: application/json" -d '{}'
+```
 
 ```json
 {

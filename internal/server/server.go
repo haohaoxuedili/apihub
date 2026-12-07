@@ -187,6 +187,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/keys", s.authedAPI(s.apiKeyCreate))
 	mux.HandleFunc("DELETE /api/keys/{id}", s.authedAPI(s.apiKeyDelete))
 	mux.HandleFunc("POST /api/keys/{id}/toggle", s.authedAPI(s.apiKeyToggle))
+	mux.HandleFunc("GET /api/admin-tokens", s.authedAPI(s.apiAdminTokens))
+	mux.HandleFunc("POST /api/admin-tokens", s.authedAPI(s.apiAdminTokenCreate))
+	mux.HandleFunc("DELETE /api/admin-tokens/{id}", s.authedAPI(s.apiAdminTokenDelete))
+	mux.HandleFunc("POST /api/admin-tokens/{id}/toggle", s.authedAPI(s.apiAdminTokenToggle))
 	mux.HandleFunc("PUT /api/password", s.authedAPI(s.apiChangePassword))
 
 	// Relay
@@ -237,6 +241,23 @@ func (s *Server) authedAPI(h http.HandlerFunc) http.HandlerFunc {
 			writeJSON(w, http.StatusPreconditionRequired, map[string]any{"error": "setup required"})
 			return
 		}
+		// A management token (Authorization: Bearer / X-Apihub-Token) grants the
+		// same access as a logged-in admin, for scripts and integrations. It is
+		// not a browser cookie, so CSRF/origin checks do not apply.
+		if tok, provided := s.tokenAuth(r); provided {
+			if tok == nil {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid admin token"})
+				return
+			}
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				if ct := r.Header.Get("Content-Type"); ct != "" && !strings.Contains(ct, "application/json") {
+					writeJSON(w, http.StatusUnsupportedMediaType, map[string]any{"error": "expected application/json"})
+					return
+				}
+			}
+			h(w, r)
+			return
+		}
 		if !s.sessionOK(r) {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 			return
@@ -259,6 +280,27 @@ func (s *Server) authedAPI(h http.HandlerFunc) http.HandlerFunc {
 		}
 		h(w, r)
 	}
+}
+
+// tokenAuth reads a management token from the request. The bool reports whether
+// any token was supplied; a nil token with true means the token was rejected.
+func (s *Server) tokenAuth(r *http.Request) (*store.AdminToken, bool) {
+	var tok string
+	if h := r.Header.Get("Authorization"); len(h) > 7 && strings.EqualFold(h[:7], "bearer ") {
+		tok = strings.TrimSpace(h[7:])
+	}
+	if tok == "" {
+		tok = strings.TrimSpace(r.Header.Get("X-Apihub-Token"))
+	}
+	if tok == "" {
+		return nil, false
+	}
+	t, err := s.db.FindAdminToken(tok)
+	if err != nil {
+		return nil, true
+	}
+	s.db.TouchAdminToken(t.ID)
+	return t, true
 }
 
 func sameOrigin(origin, host string) bool {

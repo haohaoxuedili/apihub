@@ -222,6 +222,14 @@ try {
     check('设置页：故障转移参数已填充', (w.document.querySelector('#failThreshold').value || '') !== '');
     check('设置页：对外模型与 SMTP 字段存在', !!w.document.querySelector('#publicModel')
       && !!w.document.querySelector('#smtpHost') && !!w.document.querySelector('#testMail'));
+    check('设置页：管理 API 卡片与生成按钮', !!w.document.querySelector('#adminTokensBox')
+      && !!w.document.querySelector('#addAdminTokenBtn'));
+    const waitTok = await waitFor(() => w.document.querySelector('#adminTokensBox') !== null);
+    if (waitTok) {
+      w.document.querySelector('#addAdminTokenBtn').click();
+      await sleep(150);
+      check('设置页：生成管理 Token 弹窗', !!w.document.querySelector('#newTokenName'));
+    }
     check('设置页：无 JS 运行错误', errors.length === 0, errors[0] || '');
     w.close();
   }

@@ -359,6 +359,51 @@ def main():
         check("日志可导出 CSV", st == 200 and "请求ID".encode() in body, st)
         st, body = raw("GET", "/static/app.css")
         check("静态资源可访问", st == 200 and b"--accent" in body, st)
+
+        # ---- management token: drive /api/* without a browser session ----
+        tokop = urllib.request.build_opener(NoRedirect())  # no cookie jar
+        def tokraw(method, path, payload=None, token=""):
+            data = json.dumps(payload).encode() if payload is not None else None
+            h = {"Content-Type": "application/json", "X-Apihub-Token": token}
+            req = urllib.request.Request(BASE + path, data=data, headers=h, method=method)
+            try:
+                with tokop.open(req, timeout=30) as r:
+                    return r.status, r.read()
+            except urllib.error.HTTPError as e:
+                return e.code, e.read()
+
+        st, body = tokraw("GET", "/api/channels")
+        check("无 Token 访问管理接口 401", st == 401, st)
+        st, d = api("POST", "/api/admin-tokens", {"name": "e2e脚本"})
+        check("创建管理 Token", st == 200 and d.get("token", "").startswith("sk-admin-"), d.get("token"))
+        adm = d.get("token", "")
+        st, body = tokraw("GET", "/api/channels", token=adm)
+        check("管理 Token 可读渠道", st == 200 and b"channels" in body, st)
+        st, body = tokraw("GET", "/api/overview?range=24h", token=adm)
+        check("管理 Token 可读概览", st == 200 and b"totals" in body, st)
+        st, body = tokraw("GET", "/api/logs?page_size=1", token=adm)
+        check("管理 Token 可读日志", st == 200 and b"logs" in body, st)
+        st, body = tokraw("PUT", "/api/settings", {"site_name": "令牌改名测试"}, token=adm)
+        _, sc = api("GET", "/api/settings")
+        check("管理 Token 可改设置", st == 200 and sc.get("site_name") == "令牌改名测试", sc.get("site_name"))
+        st, body = tokraw("POST", "/api/channels", {"base_url": "http://127.0.0.1:9102", "api_key": "kt", "model": "tok-model"}, token=adm)
+        newch = json.loads(body).get("channel", {}) if st == 200 else {}
+        check("管理 Token 可建渠道", st == 200 and newch.get("id"), st)
+        st, _ = tokraw("DELETE", f"/api/channels/{newch.get('id')}", token=adm)
+        check("管理 Token 可删渠道", st == 200, st)
+        st, _ = tokraw("GET", "/api/channels", token="sk-admin-bogus")
+        check("无效管理 Token 被拒 401", st == 401, st)
+        st, _ = tokraw("GET", "/api/channels", token="")
+        check("空 Token 等同未登录 401", st == 401, st)
+        st, d = api("GET", "/api/admin-tokens")
+        tid = (d.get("tokens") or [{}])[0].get("id")
+        api("POST", f"/api/admin-tokens/{tid}/toggle", {"enabled": False})
+        st, _ = tokraw("GET", "/api/channels", token=adm)
+        check("停用后 Token 失效", st == 401, st)
+        api("POST", f"/api/admin-tokens/{tid}/toggle", {"enabled": True})
+        st, _ = tokraw("GET", "/api/channels", token=adm)
+        check("重新启用后 Token 恢复", st == 200, st)
+
         st, _ = raw("GET", "/api/channels", opener_=urllib.request.build_opener(NoRedirect()))
         check("未登录接口返回 401", st == 401, st)
     finally:

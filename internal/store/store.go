@@ -85,6 +85,15 @@ CREATE TABLE IF NOT EXISTS api_keys (
   last_used_at INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS admin_tokens (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  name         TEXT    NOT NULL,
+  token        TEXT    NOT NULL UNIQUE,
+  enabled      INTEGER NOT NULL DEFAULT 1,
+  created_at   INTEGER NOT NULL,
+  last_used_at INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS logs (
   id                 INTEGER PRIMARY KEY AUTOINCREMENT,
   ts                 INTEGER NOT NULL,
@@ -608,6 +617,96 @@ func (d *DB) TouchAPIKey(id int64) {
 	d.touchSeen[id] = now
 	d.touchMu.Unlock()
 	_, _ = d.sql.Exec(`UPDATE api_keys SET last_used_at=? WHERE id=?`, now, id)
+}
+
+// ---------- admin tokens (management API credentials) ----------
+
+type AdminToken struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	Token      string `json:"token"`
+	Enabled    bool   `json:"enabled"`
+	CreatedAt  int64  `json:"created_at"`
+	LastUsedAt int64  `json:"last_used_at"`
+}
+
+func (d *DB) ListAdminTokens() ([]*AdminToken, error) {
+	rows, err := d.sql.Query(`SELECT id, name, token, enabled, created_at, last_used_at FROM admin_tokens ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*AdminToken
+	for rows.Next() {
+		var t AdminToken
+		var enabled int
+		if err := rows.Scan(&t.ID, &t.Name, &t.Token, &enabled, &t.CreatedAt, &t.LastUsedAt); err != nil {
+			return nil, err
+		}
+		t.Enabled = enabled == 1
+		out = append(out, &t)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) CreateAdminToken(name, token string) (*AdminToken, error) {
+	now := time.Now().Unix()
+	res, err := d.sql.Exec(`INSERT INTO admin_tokens(name, token, enabled, created_at) VALUES(?,?,1,?)`, name, token, now)
+	if err != nil {
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	return &AdminToken{ID: id, Name: name, Token: token, Enabled: true, CreatedAt: now}, nil
+}
+
+func (d *DB) DeleteAdminToken(id int64) error {
+	_, err := d.sql.Exec(`DELETE FROM admin_tokens WHERE id=?`, id)
+	return err
+}
+
+func (d *DB) SetAdminTokenEnabled(id int64, enabled bool) error {
+	v := 0
+	if enabled {
+		v = 1
+	}
+	_, err := d.sql.Exec(`UPDATE admin_tokens SET enabled=? WHERE id=?`, v, id)
+	return err
+}
+
+// FindAdminToken resolves an enabled token, used to authenticate management
+// API calls that carry no browser session cookie.
+func (d *DB) FindAdminToken(token string) (*AdminToken, error) {
+	var t AdminToken
+	var enabled int
+	err := d.sql.QueryRow(`SELECT id, name, token, enabled, created_at, last_used_at FROM admin_tokens WHERE token=?`, token).
+		Scan(&t.ID, &t.Name, &t.Token, &enabled, &t.CreatedAt, &t.LastUsedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	t.Enabled = enabled == 1
+	if !t.Enabled {
+		return nil, ErrNotFound
+	}
+	return &t, nil
+}
+
+func (d *DB) TouchAdminToken(id int64) {
+	now := time.Now().Unix()
+	d.touchMu.Lock()
+	if d.touchSeen == nil {
+		d.touchSeen = map[int64]int64{}
+	}
+	key := -id // admin token ids live in the same dedupe map, offset negative to avoid collision with api key ids
+	if last, ok := d.touchSeen[key]; ok && now-last < 60 {
+		d.touchMu.Unlock()
+		return
+	}
+	d.touchSeen[key] = now
+	d.touchMu.Unlock()
+	_, _ = d.sql.Exec(`UPDATE admin_tokens SET last_used_at=? WHERE id=?`, now, id)
 }
 
 // ---------- logs ----------
