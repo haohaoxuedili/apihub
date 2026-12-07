@@ -49,6 +49,7 @@
 | 仪表盘 | 当前并发、当前 RPM / TPM、区间请求与 Token、成功率、延迟；1h–30d 或按日期筛选，无图表 |
 | 流式 | SSE 原样透传；自动补 `stream_options.include_usage` 并解析流内 usage |
 | 鉴权 | 管理员密码（bcrypt）+ HMAC 会话；接入密钥可多枚、可停用 |
+| 管理 API | 用管理 Token（`Authorization: Bearer sk-admin-…`）在脚本里调用全部控制台接口：渠道增删改、状态恢复/停用、优先级排序、密钥、日志与 CSV、设置、SMTP 测试 |
 | 界面 | 深色控制台，适配电脑 / 手机 / 小屏手表；窄屏表格自动变成纵向卡片，导航只留图标 |
 
 ## 快速开始

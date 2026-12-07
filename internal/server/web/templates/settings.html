@@ -98,6 +98,20 @@
   </div>
 
   <div class="card">
+    <h3>管理 API <span class="hint">用 Token 通过接口修改全部配置（渠道 / 密钥 / 状态 / 优先级 / 日志 / 设置）</span></h3>
+    <p class="dim" style="font-size:12px;margin:0 0 12px;line-height:1.7">
+      带 <span class="mono">Authorization: Bearer &lt;管理 Token&gt;</span> 调用控制台 <span class="mono">/api/*</span> 接口，
+      等同管理员登录，无需 Cookie / CSRF。Token 权限很高，请妥善保管，不要放进浏览器或公开仓库。
+    </p>
+    <div id="adminTokensBox"></div>
+    <div class="row" style="margin-top:14px">
+      <span class="dim" id="adminTokenHint" style="font-size:12px"></span>
+      <div class="grow"></div>
+      <button class="btn primary" id="addAdminTokenBtn">生成管理 Token</button>
+    </div>
+  </div>
+
+  <div class="card">
     <h3>管理员密码</h3>
     <div class="form-grid">
       <label class="field">当前密码

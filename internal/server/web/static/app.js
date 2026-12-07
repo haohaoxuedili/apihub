@@ -967,8 +967,94 @@
       } catch (e) { toast(e.message, 'bad'); }
     };
 
+    initAdminTokens();
+
     loadSettings().catch((e) => toast(e.message, 'bad'));
     loadBase();
+  }
+
+  function initAdminTokens() {
+    let rows = [];
+    const maskTok = (t) => t.slice(0, 12) + '••••••' + t.slice(-4);
+    const paint = () => {
+      const trs = rows.map((t) => `<tr>
+        <td>${esc(t.name)}</td>
+        <td class="mono nowrap"><span data-adisp="${t.id}">${esc(maskTok(t.token))}</span></td>
+        <td>${t.enabled ? '<span class="badge g">启用</span>' : '<span class="badge n">停用</span>'}</td>
+        <td class="dim nowrap">${time(t.created_at, true)}</td>
+        <td class="dim nowrap">${t.last_used_at ? ago(t.last_used_at) : '从未'}</td>
+        <td class="actions">
+          <button class="btn sm ghost" data-aact="show" data-id="${t.id}">显示</button>
+          <button class="btn sm" data-aact="copy" data-id="${t.id}">复制</button>
+          <button class="btn sm ghost" data-aact="toggle" data-id="${t.id}">${t.enabled ? '停用' : '启用'}</button>
+          <button class="btn sm danger" data-aact="del" data-id="${t.id}">删除</button>
+        </td></tr>`);
+      $('#adminTokensBox').innerHTML = tableHTML([
+        { label: '名称' }, { label: 'Token' }, { label: '状态' }, { label: '创建时间' },
+        { label: '最近使用' }, { label: '操作', cls: 'num' }
+      ], trs, '还没有管理 Token，点右下角「生成管理 Token」用于接口自动化');
+      const on = rows.filter((t) => t.enabled).length;
+      $('#adminTokenHint').textContent = rows.length
+        ? `共 ${rows.length} 个 Token，${on} 个启用` : '用于脚本 / 自动化调用控制台接口';
+    };
+    const load = async () => {
+      const d = await api('/api/admin-tokens');
+      rows = d.tokens || [];
+      paint();
+    };
+    const reveal = (t) => {
+      const m = openModal('管理 Token 已生成',
+        `<p style="margin:0 0 10px;color:var(--muted);font-size:13px">完整 Token 只显示这一次，请复制保存。它可修改所有配置：</p><div class="keybox">${esc(t.token)}</div>`,
+        `<button class="btn" id="copyNew">复制</button><button class="btn primary" id="okNew">我已保存</button>`);
+      $('#copyNew', m.box).onclick = async () => {
+        const ok = await copyText(t.token);
+        toast(ok ? '已复制' : '复制失败，请手动选择', ok ? 'ok' : 'bad');
+      };
+      $('#okNew', m.box).onclick = m.close;
+    };
+    $('#addAdminTokenBtn').onclick = () => {
+      const m = openModal('生成管理 Token',
+        `<div class="form-grid"><label class="field full">名称 / 备注
+          <input type="text" id="newTokenName" placeholder="例如 运维脚本" autocomplete="off">
+          <span class="form-help">只用于识别，可留空自动命名。</span>
+        </label></div>`,
+        `<button class="btn" id="modalCancel">取消</button><button class="btn primary" id="modalSave">生成</button>`);
+      $('#modalSave', m.box).onclick = async () => {
+        try {
+          const d = await api('/api/admin-tokens', { method: 'POST', body: { name: $('#newTokenName', m.box).value.trim() } });
+          m.close();
+          await load();
+          reveal(d.token);
+        } catch (e) { toast(e.message, 'bad'); }
+      };
+    };
+    $('#adminTokensBox').addEventListener('click', async (ev) => {
+      const b = ev.target.closest('button[data-aact]');
+      if (!b) return;
+      const t = rows.find((x) => String(x.id) === b.dataset.id);
+      if (!t) return;
+      try {
+        if (b.dataset.aact === 'show') {
+          const sp = $(`[data-adisp="${t.id}"]`);
+          const on = !b.dataset.on;
+          sp.textContent = on ? t.token : maskTok(t.token);
+          b.dataset.on = on ? '1' : '';
+          b.textContent = on ? '隐藏' : '显示';
+        } else if (b.dataset.aact === 'copy') {
+          const ok = await copyText(t.token);
+          toast(ok ? '已复制' : '复制失败，请手动选择', ok ? 'ok' : 'bad');
+        } else if (b.dataset.aact === 'toggle') {
+          await api('/api/admin-tokens/' + t.id + '/toggle', { method: 'POST', body: { enabled: !t.enabled } });
+          await load();
+        } else if (b.dataset.aact === 'del') {
+          confirmModal('删除管理 Token', '删除后使用该 Token 的脚本将无法调用控制台接口。确定删除「' + t.name + '」？', '删除', async () => {
+            await api('/api/admin-tokens/' + t.id, { method: 'DELETE' });
+            await load();
+          }, true);
+        }
+      } catch (e) { toast(e.message, 'bad'); }
+    });
+    load().catch((e) => toast(e.message, 'bad'));
   }
 
   // ---------- boot ----------
