@@ -93,6 +93,43 @@ func TestChannelFailoverState(t *testing.T) {
 	}
 }
 
+func TestRecoverIdleOneAtATime(t *testing.T) {
+	db := openTestDB(t)
+	hi := &Channel{Name: "hi", BaseURL: "http://x", APIKey: "k", Model: "m", Priority: 1}
+	lo := &Channel{Name: "lo", BaseURL: "http://y", APIKey: "k", Model: "m", Priority: 2}
+	for _, c := range []*Channel{hi, lo} {
+		if err := db.CreateChannel(c); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		for i := 0; i < 2; i++ {
+			if _, err := db.RecordFailure(c.ID, "boom", 2, 60, false); err != nil {
+				t.Fatalf("failure: %v", err)
+			}
+		}
+	}
+	now := time.Now().Unix() + 61
+	if n, err := db.RecoverIdle(now); err != nil || n != 1 {
+		t.Fatalf("first idle recovery: n=%d err=%v", n, err)
+	}
+	got, _ := db.GetChannel(hi.ID)
+	if got.Status != StatusActive {
+		t.Fatalf("highest priority channel should be released first, got %q", got.Status)
+	}
+	got, _ = db.GetChannel(lo.ID)
+	if got.Status != StatusAutoDown {
+		t.Fatalf("lower priority channel must stay down, got %q", got.Status)
+	}
+	if n, err := db.RecoverIdle(now); err != nil || n != 1 {
+		t.Fatalf("second idle recovery: n=%d err=%v", n, err)
+	}
+	if got, _ := db.GetChannel(lo.ID); got.Status != StatusActive {
+		t.Fatalf("second channel should be released next, got %q", got.Status)
+	}
+	if n, _ := db.RecoverIdle(now); n != 0 {
+		t.Fatalf("nothing left to recover, got %d", n)
+	}
+}
+
 func TestChannelAPIKeyNotInLists(t *testing.T) {
 	db := openTestDB(t)
 	ch := &Channel{Name: "a", BaseURL: "http://x", APIKey: "secret-key-value", Model: "m"}
