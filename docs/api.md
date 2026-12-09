@@ -153,7 +153,7 @@ GET /api/overview?range=24h
 - 更新时 `priority`/`weight` 传 0 表示保持原值；`api_key` 传空表示不修改；
 - `POST /api/channels/apply` 在一个事务里删除渠道并把剩余渠道重排为 1..N，用于 WebUI 的「保存更改」。
 
-渠道状态：`active`（正常）、`auto_down`（连续失败自动降级，静默期后重试）、
+渠道状态：`active`（正常）、`auto_down`（连续失败自动降级，静默期后按优先级放回一条重试）、
 `manual_down`（需人工恢复）。
 
 ### 日志
@@ -259,7 +259,8 @@ curl -X POST https://gateway.example.com/api/channels/2/recover \
 ```
 
 `mode` 只能是 `auto` 或 `manual`；`manual_channel_id` 为 0 表示未选择。
-`recover_idle_seconds` 即「静默重试间隔」，默认 900 秒（15 分钟）。
+`recover_idle_seconds` 即「静默重试间隔」，默认 900 秒（15 分钟）；每次静默只把优先级最高的一条
+`auto_down` 渠道放回候选，由下一条请求充当探针，失败达到阈值后再降级，等下一次静默试下一条。
 `smtp_password` 传空字符串表示保留原密码；GET 只返回 `smtp_password_set: true/false`。
 数值会被限制在允许范围内，传 0 或负数使用默认值。
 

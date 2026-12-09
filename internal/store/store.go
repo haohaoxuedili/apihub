@@ -521,10 +521,17 @@ func (d *DB) SetChannelStatus(id int64, status string) error {
 }
 
 // RecoverIdle releases auto_down channels once the gateway has been idle long
-// enough (or the cooldown floor passed) and gives them a clean failure streak.
+// enough and gives them a clean failure streak. At most one channel comes back
+// per idle window: the highest-priority one, so the next request doubles as its
+// probe. A still-broken channel is demoted again before the next one is tried,
+// which keeps the "silence → probe → demote" loop in priority order instead of
+// bringing every channel back at once.
 func (d *DB) RecoverIdle(now int64) (int64, error) {
 	res, err := d.sql.Exec(`UPDATE channels SET status=?, consecutive_fails=0, down_until=0, updated_at=?
-		WHERE status=? AND down_until <= ?`,
+		WHERE id = (
+			SELECT id FROM channels WHERE status=? AND down_until <= ?
+			ORDER BY priority ASC, weight DESC, id ASC LIMIT 1
+		)`,
 		StatusActive, now, StatusAutoDown, now)
 	if err != nil {
 		return 0, err
